@@ -1,0 +1,34 @@
+import mysql, { type Pool } from "mysql2/promise";
+
+let pool: Pool | undefined;
+
+export function getDatabase(): Pool {
+  if (!pool) {
+    const { MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE } =
+      process.env;
+
+    if (!MYSQL_HOST || !MYSQL_USER || !MYSQL_PASSWORD || !MYSQL_DATABASE) {
+      throw new Error(
+        "Missing MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, or MYSQL_DATABASE environment variables. Create frontend/.env.local and restart Next.js."
+      );
+    }
+
+    const port = Number(MYSQL_PORT || 3306);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error("MYSQL_PORT must be a valid TCP port.");
+    }
+
+    pool = mysql.createPool({
+      host: MYSQL_HOST,
+      port,
+      user: MYSQL_USER,
+      password: MYSQL_PASSWORD,
+      database: MYSQL_DATABASE,
+      waitForConnections: true,
+      connectionLimit: 10,
+      namedPlaceholders: true,
+    });
+  }
+
+  return pool;
+}
