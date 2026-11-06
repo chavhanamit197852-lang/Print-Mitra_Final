@@ -4,7 +4,7 @@
 import Image from "next/image";
 import { signIn, signOut, useSession } from "next-auth/react";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   UploadCloud,
   FileText,
@@ -12,10 +12,13 @@ import {
   CheckCircle2,
   Clock3,
   ChevronRight,
+  ZoomIn,
+  ZoomOut,
   FileImage,
   ArrowUpRight,
   Printer,
   KeyRound,
+  Bell,
 } from "lucide-react";
 
 type PrintOrder = {
@@ -48,6 +51,23 @@ type UploadedDocument = {
   pages: number;
   dimensions: string;
   settings: PrintSettings;
+  storageId: string;
+  previewUrl: string;
+};
+
+type Shop = {
+  id: string;
+  name: string;
+  address: string | null;
+  prices: {
+    blackWhite: number;
+    colour: number;
+    premiumFee: number;
+    spiralBindingFee: number;
+    staplingFee: number;
+    a3Multiplier: number;
+    doubleSidedMultiplier: number;
+  } | null;
 };
 
 type ApiOrder = {
@@ -61,6 +81,16 @@ type ApiOrder = {
   amount: number | string;
   status: PrintOrder["status"];
   expires_at: string;
+};
+
+type UserNotification = {
+  id: number | string;
+  order_id: number | string | null;
+  type: string;
+  title: string;
+  message: string;
+  read_at: string | null;
+  created_at: string;
 };
 
 const defaultPrintSettings: PrintSettings = {
@@ -99,15 +129,10 @@ const walkthroughSteps = [
   },
 ];
 
-const shops = [
-  { name: "Campus Print Hub", distance: "0.8 km away", rating: "4.8" },
-  { name: "Quick Print Center", distance: "1.6 km away", rating: "4.7" },
-  { name: "Student Print Point", distance: "2.4 km away", rating: "4.6" },
-];
-
 export default function StudentDashboard() {
   
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const documentsRef = useRef<UploadedDocument[]>([]);
 
   const { data: session, status: authStatus } = useSession();
 
@@ -119,6 +144,8 @@ export default function StudentDashboard() {
     : null;
 
   const [documents, setDocuments] = useState<UploadedDocument[]>([]);
+  const [shops, setShops] = useState<Shop[]>([]);
+  const [isLoadingShops, setIsLoadingShops] = useState(false);
   const [orders, setOrders] = useState<PrintOrder[]>([]);
   const [dragging, setDragging] = useState(false);
   const [showAllOrders, setShowAllOrders] = useState(false);
@@ -137,6 +164,10 @@ export default function StudentDashboard() {
   const [isSavingOrder, setIsSavingOrder] = useState(false);
   const [isLoadingOrders, setIsLoadingOrders] = useState(false);
   const [showLoginPrompt, setShowLoginPrompt] = useState(false);
+  const [previewZoom, setPreviewZoom] = useState(1);
+  const [notifications, setNotifications] = useState<UserNotification[]>([]);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
 
   // Scroll reveal animation
   useEffect(() => {
@@ -229,6 +260,138 @@ export default function StudentDashboard() {
     };
   }, [authStatus]);
 
+  const loadNotifications = useCallback(async () => {
+    if (authStatus !== "authenticated") {
+      setNotifications([]);
+      setUnreadNotifications(0);
+      return;
+    }
+
+    try {
+      const response = await fetch("/api/me/notifications", { cache: "no-store" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result?.error || "Could not load notifications.");
+      setNotifications(Array.isArray(result.notifications) ? result.notifications : []);
+      setUnreadNotifications(Number(result.unreadCount || 0));
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not load notifications."
+      );
+    }
+  }, [authStatus]);
+
+  useEffect(() => {
+    if (authStatus !== "authenticated") return;
+    const timer = window.setTimeout(() => void loadNotifications(), 0);
+    const interval = window.setInterval(() => void loadNotifications(), 30_000);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+    };
+  }, [authStatus, loadNotifications]);
+
+  const markNotificationRead = async (id: number | string) => {
+    try {
+      const response = await fetch("/api/me/notifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      if (!response.ok) throw new Error("Could not update notification.");
+      setNotifications((current) =>
+        current.map((notification) =>
+          String(notification.id) === String(id)
+            ? { ...notification, read_at: new Date().toISOString() }
+            : notification
+        )
+      );
+      setUnreadNotifications((count) => Math.max(0, count - 1));
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not update notification."
+      );
+    }
+  };
+
+  const markAllNotificationsRead = async () => {
+    try {
+      const response = await fetch("/api/me/notifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ all: true }),
+      });
+      if (!response.ok) throw new Error("Could not update notifications.");
+      setNotifications((current) =>
+        current.map((notification) => ({
+          ...notification,
+          read_at: notification.read_at || new Date().toISOString(),
+        }))
+      );
+      setUnreadNotifications(0);
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not update notifications."
+      );
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadShops = async () => {
+      setIsLoadingShops(true);
+
+      try {
+        const response = await fetch("/api/shops", { cache: "no-store" });
+        const result = await response.json();
+
+        if (!response.ok || !result?.data?.shops) {
+          throw new Error(
+            result?.error?.message || "Could not load printing shops."
+          );
+        }
+
+        if (!cancelled) {
+          setShops(result.data.shops as Shop[]);
+        }
+      } catch (requestError) {
+        if (!cancelled) {
+          setError(
+            requestError instanceof Error
+              ? requestError.message
+              : "Could not load printing shops."
+          );
+        }
+      } finally {
+        if (!cancelled) setIsLoadingShops(false);
+      }
+    };
+
+    void loadShops();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    documentsRef.current = documents;
+  }, [documents]);
+
+  useEffect(() => {
+    return () => {
+      documentsRef.current.forEach((document) =>
+        URL.revokeObjectURL(document.previewUrl)
+      );
+    };
+  }, []);
+
   // Walkthrough entrance animation
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
@@ -295,6 +458,8 @@ export default function StudentDashboard() {
         pages,
         dimensions,
         settings: { ...defaultPrintSettings },
+        storageId: "",
+        previewUrl: URL.createObjectURL(file),
       };
     }
 
@@ -320,6 +485,8 @@ export default function StudentDashboard() {
       pages: 1,
       dimensions,
       settings: { ...defaultPrintSettings },
+      storageId: "",
+      previewUrl: URL.createObjectURL(file),
     };
   };
 
@@ -327,17 +494,15 @@ export default function StudentDashboard() {
   const handleFiles = async (selectedFiles: FileList | File[]) => {
     setError("");
 
-    const allowedTypes = [
-      "application/pdf",
-      "image/jpeg",
-      "image/png",
-    ];
-
     const validFiles: File[] = [];
     const invalidFiles: string[] = [];
 
     Array.from(selectedFiles).forEach((file) => {
-      if (!allowedTypes.includes(file.type)) {
+      if (
+        !["application/pdf", "image/jpeg", "image/png"].includes(
+          file.type
+        )
+      ) {
         invalidFiles.push(`${file.name}: Unsupported file format`);
       } else if (file.size > 15 * 1024 * 1024) {
         invalidFiles.push(`${file.name}: File exceeds 15 MB`);
@@ -355,9 +520,33 @@ export default function StudentDashboard() {
         const inspectedFiles = await Promise.all(
           validFiles.map(inspectFile)
         );
+        const formData = new FormData();
+        validFiles.forEach((file) => formData.append("files", file));
+
+        const uploadResponse = await fetch("/api/documents/upload", {
+          method: "POST",
+          body: formData,
+        });
+        const uploadResult = await uploadResponse.json();
+
+        if (!uploadResponse.ok || !uploadResult?.data?.documents) {
+          throw new Error(
+            uploadResult?.error?.message || "Could not upload documents."
+          );
+        }
+
+        const uploadedMetadata = uploadResult.data.documents as Array<{
+          id: string;
+        }>;
 
         setDocuments((previous) => {
-          const next = [...previous, ...inspectedFiles];
+          const next = [
+            ...previous,
+            ...inspectedFiles.map((document, index) => ({
+              ...document,
+              storageId: uploadedMetadata[index]?.id || "",
+            })),
+          ];
 
           setExpandedDocumentIndex(
             next.length > 0 ? next.length - 1 : null
@@ -372,9 +561,11 @@ export default function StudentDashboard() {
   };
 
   const removeFile = (index: number) => {
-    setDocuments((previous) =>
-      previous.filter((_, i) => i !== index)
-    );
+    setDocuments((previous) => {
+      const removed = previous[index];
+      if (removed) URL.revokeObjectURL(removed.previewUrl);
+      return previous.filter((_, i) => i !== index);
+    });
 
     setExpandedDocumentIndex((previous) => {
       if (previous === null || previous === index) return null;
@@ -421,22 +612,35 @@ export default function StudentDashboard() {
   // Client-side price estimate.
   const getDocumentPrice = (item: UploadedDocument) => {
     const settings = item.settings;
-    const baseRate = settings.color === "Colour" ? 8 : 3;
+    const selectedShopData = shops.find(
+      (shop) => shop.name === selectedShop
+    );
+    const prices = selectedShopData?.prices;
+    const baseRate =
+      settings.color === "Colour"
+        ? prices?.colour ?? 8
+        : prices?.blackWhite ?? 3;
     const sideMultiplier =
-      settings.sides === "Double-sided" ? 0.8 : 1;
-    const qualityFee = settings.quality === "Premium" ? 5 : 0;
+      settings.sides === "Double-sided"
+        ? prices?.doubleSidedMultiplier ?? 0.8
+        : 1;
+    const qualityFee =
+      settings.quality === "Premium" ? prices?.premiumFee ?? 5 : 0;
     const bindingFee =
       settings.binding === "None"
         ? 0
         : settings.binding === "Spiral"
-          ? 35
-          : 20;
+          ? prices?.spiralBindingFee ?? 35
+          : prices?.staplingFee ?? 20;
+    const paperMultiplier =
+      settings.paperSize === "A3" ? prices?.a3Multiplier ?? 1.5 : 1;
 
     return Math.round(
       item.pages *
         settings.copies *
         baseRate *
-        sideMultiplier +
+        sideMultiplier *
+        paperMultiplier +
         qualityFee +
         bindingFee
     );
@@ -477,6 +681,7 @@ export default function StudentDashboard() {
             sizeBytes: item.file.size,
             pages: item.pages,
             dimensions: item.dimensions,
+            storageId: item.storageId,
             price: getDocumentPrice(item),
             settings: item.settings,
           })),
@@ -519,7 +724,7 @@ export default function StudentDashboard() {
           0
         ),
         otp: serverOtp,
-        amount: totalAmount,
+        amount: Number(result.totalAmount),
         status: "Pending",
         expiresAt: result.expiresAt || undefined,
       };
@@ -849,7 +1054,15 @@ export default function StudentDashboard() {
                   </p>
 
                   <div className="mt-6 space-y-3">
-                    {shops.map((shop) => (
+                    {isLoadingShops ? (
+                      <p className="rounded-xl bg-gray-50 p-4 text-sm text-gray-500">
+                        Loading active printing shops...
+                      </p>
+                    ) : shops.length === 0 ? (
+                      <p className="rounded-xl border border-orange-100 bg-orange-50 p-4 text-sm text-orange-800">
+                        No active printing shops are available right now.
+                      </p>
+                    ) : shops.map((shop) => (
                       <button
                         key={shop.name}
                         type="button"
@@ -865,8 +1078,14 @@ export default function StudentDashboard() {
                             {shop.name}
                           </span>
                           <span className="text-xs text-gray-500">
-                            {shop.distance} · ★ {shop.rating}
+                            {shop.address || "Address unavailable"}
                           </span>
+                          {shop.prices && (
+                            <span className="mt-1 block text-[11px] text-gray-400">
+                              B&amp;W ₹{shop.prices.blackWhite} · Colour ₹
+                              {shop.prices.colour}
+                            </span>
+                          )}
                         </span>
 
                         {selectedShop === shop.name && (
@@ -998,7 +1217,79 @@ export default function StudentDashboard() {
                 Checking account...
               </span>
             ) : user ? (
-              <div className="group relative">
+              <>
+                <div className="relative">
+                  <button
+                    type="button"
+                    aria-label="Notifications"
+                    aria-expanded={notificationsOpen}
+                    onClick={() => setNotificationsOpen((open) => !open)}
+                    className="relative rounded-full border border-gray-200 bg-white p-2.5 text-[#142B4A] transition hover:border-orange-300"
+                  >
+                    <Bell size={19} />
+                    {unreadNotifications > 0 && (
+                      <span className="absolute -right-1 -top-1 flex min-h-5 min-w-5 items-center justify-center rounded-full bg-[#F28C28] px-1 text-[10px] font-bold text-white">
+                        {unreadNotifications > 9 ? "9+" : unreadNotifications}
+                      </span>
+                    )}
+                  </button>
+                  {notificationsOpen && (
+                    <div className="absolute right-0 top-full z-50 mt-2 w-[min(22rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-xl">
+                      <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3">
+                        <p className="text-sm font-bold text-[#142B4A]">Notifications</p>
+                        {unreadNotifications > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void markAllNotificationsRead()}
+                            className="text-xs font-semibold text-[#F28C28] hover:underline"
+                          >
+                            Mark all read
+                          </button>
+                        )}
+                      </div>
+                      <div className="max-h-80 overflow-y-auto">
+                        {notifications.length === 0 ? (
+                          <p className="px-4 py-8 text-center text-sm text-gray-500">
+                            You are all caught up.
+                          </p>
+                        ) : (
+                          notifications.map((notification) => (
+                            <button
+                              type="button"
+                              key={notification.id}
+                              onClick={() => {
+                                if (!notification.read_at) {
+                                  void markNotificationRead(notification.id);
+                                }
+                              }}
+                              className={`w-full border-b border-gray-50 px-4 py-3 text-left transition hover:bg-orange-50 ${
+                                notification.read_at ? "bg-white" : "bg-orange-50/50"
+                              }`}
+                            >
+                              <div className="flex items-start gap-2">
+                                <span className={`mt-1 h-2 w-2 shrink-0 rounded-full ${
+                                  notification.read_at ? "bg-gray-200" : "bg-[#F28C28]"
+                                }`} />
+                                <span className="min-w-0">
+                                  <span className="block text-sm font-semibold text-gray-800">
+                                    {notification.title}
+                                  </span>
+                                  <span className="mt-1 block text-xs leading-5 text-gray-500">
+                                    {notification.message}
+                                  </span>
+                                  <span className="mt-1 block text-[10px] text-gray-400">
+                                    {new Date(notification.created_at).toLocaleString()}
+                                  </span>
+                                </span>
+                              </div>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <div className="group relative">
                 <button
                   type="button"
                   className="flex items-center gap-2 rounded-full border border-gray-200 bg-white p-1.5 pr-3 transition hover:border-orange-300"
@@ -1029,7 +1320,8 @@ export default function StudentDashboard() {
                     Sign out
                   </button>
                 </div>
-              </div>
+                </div>
+              </>
             ) : (
               <button
                 type="button"
@@ -1279,6 +1571,77 @@ export default function StudentDashboard() {
 
                       {expandedDocumentIndex === index && (
                         <div className="mt-4 border-t border-gray-200 pt-4">
+                          <div className="mb-5 overflow-hidden rounded-2xl border border-gray-200 bg-white">
+                            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-4 py-3">
+                              <div>
+                                <p className="text-sm font-bold text-[#142B4A]">
+                                  Document preview
+                                </p>
+                                <p className="text-xs text-gray-400">
+                                  {item.file.type === "application/pdf"
+                                    ? `${item.pages} pages · use the PDF viewer controls to navigate`
+                                    : "Original image preview"}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  aria-label="Zoom out"
+                                  onClick={() =>
+                                    setPreviewZoom((zoom) =>
+                                      Math.max(0.6, zoom - 0.1)
+                                    )
+                                  }
+                                  className="rounded-lg p-2 text-gray-500 hover:bg-gray-50"
+                                >
+                                  <ZoomOut size={17} />
+                                </button>
+                                <span className="min-w-12 text-center text-xs font-semibold text-gray-500">
+                                  {Math.round(previewZoom * 100)}%
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-label="Zoom in"
+                                  onClick={() =>
+                                    setPreviewZoom((zoom) =>
+                                      Math.min(1.8, zoom + 0.1)
+                                    )
+                                  }
+                                  className="rounded-lg p-2 text-gray-500 hover:bg-gray-50"
+                                >
+                                  <ZoomIn size={17} />
+                                </button>
+                              </div>
+                            </div>
+                            <div className="flex min-h-64 items-center justify-center overflow-auto bg-gray-100 p-4 sm:min-h-80">
+                              <div
+                                style={{
+                                  width: `${previewZoom * 100}%`,
+                                  height: `${previewZoom * 100}%`,
+                                  minHeight: "16rem",
+                                }}
+                                className="flex items-center justify-center transition-all"
+                              >
+                                {item.file.type === "application/pdf" ? (
+                                  <iframe
+                                    title={`Preview of ${item.file.name}`}
+                                    src={item.previewUrl}
+                                    className="h-64 w-full rounded-lg bg-white shadow-sm sm:h-80"
+                                  />
+                                ) : (
+                                  <Image
+                                    src={item.previewUrl}
+                                    alt={`Preview of ${item.file.name}`}
+                                    width={800}
+                                    height={600}
+                                    unoptimized
+                                    className="max-h-80 max-w-full rounded-lg object-contain shadow-sm"
+                                  />
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
                           <label className="mb-4 flex cursor-pointer items-center gap-2 text-sm font-semibold text-[#142B4A]">
                             <input
                               type="checkbox"
@@ -1856,11 +2219,23 @@ export default function StudentDashboard() {
             </div>
 
             <div>
-              <h2 className="text-sm font-bold text-[#142B4A]">
-                Follow us
-              </h2>
+              <h2 className="text-sm font-bold text-[#142B4A]">Portals</h2>
 
               <nav className="mt-3 flex flex-col items-start gap-2 text-sm text-gray-500">
+                <Link className="hover:text-[#F28C28]" href="/shopkeeper/login">
+                  Shopkeeper login
+                </Link>
+
+                <Link className="hover:text-[#F28C28]" href="/admin/login">
+                  Admin login
+                </Link>
+              </nav>
+            </div>
+
+            <div className="sm:col-span-2 xl:col-span-4">
+              <h2 className="text-sm font-bold text-[#142B4A]">Follow us</h2>
+
+              <nav className="mt-3 flex flex-wrap items-start gap-x-5 gap-y-2 text-sm text-gray-500">
                 <a
                   className="hover:text-[#F28C28]"
                   href="https://www.instagram.com"

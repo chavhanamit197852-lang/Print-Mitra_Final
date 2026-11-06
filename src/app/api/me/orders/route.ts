@@ -13,22 +13,22 @@ type OrderRow = RowDataPacket & {
   copies: number | string;
   otp: string | null;
   amount: number | string;
-  status: string;
+  status: "Pending" | "Completed" | "Rejected" | "Expired";
   expires_at: Date | string;
 };
 
 export async function GET() {
-  const session = await auth();
-
-  if (!session?.user?.id) {
-    return NextResponse.json(
-      { error: "Please sign in to view your orders." },
-      { status: 401 }
-    );
-  }
-
   try {
-    const database = await getDatabase();
+    const session = await auth();
+
+    if (!session?.user?.id) {
+      return NextResponse.json(
+        { error: "Please sign in to view your orders." },
+        { status: 401 }
+      );
+    }
+
+    const database = getDatabase();
 
     await database.execute(
       `UPDATE print_orders
@@ -65,7 +65,8 @@ export async function GET() {
            0
          ) AS copies,
          CASE
-           WHEN o.status = 'Pending' AND o.expires_at > NOW()
+           WHEN o.status = 'Pending'
+             AND o.expires_at > NOW()
            THEN o.otp
            ELSE NULL
          END AS otp,
@@ -73,7 +74,8 @@ export async function GET() {
          o.status,
          o.expires_at
        FROM print_orders o
-       LEFT JOIN print_documents d ON d.order_id = o.id
+       LEFT JOIN print_documents d
+         ON d.order_id = o.id
        WHERE o.user_id = ?
        GROUP BY
          o.id,
@@ -87,7 +89,11 @@ export async function GET() {
       [session.user.id]
     );
 
-    return NextResponse.json(rows);
+    return NextResponse.json(rows, {
+      headers: {
+        "Cache-Control": "no-store, max-age=0",
+      },
+    });
   } catch (error) {
     console.error("Order history load failed:", error);
 
