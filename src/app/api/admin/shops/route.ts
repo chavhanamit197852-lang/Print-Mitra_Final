@@ -3,6 +3,8 @@ import { getAdminSession } from "@/lib/admin-auth";
 import { getDatabase } from "@/lib/db";
 import { writeAdminAudit } from "@/lib/admin-audit";
 import type { RowDataPacket } from "mysql2";
+import { assertRoleEmailAvailable } from "@/lib/role-email";
+import { hashShopkeeperPassword } from "@/lib/shopkeeper-auth";
 
 export async function GET() {
   if (!(await getAdminSession())) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
@@ -23,9 +25,18 @@ export async function POST(request: Request) {
   const name = typeof body?.name === "string" ? body.name.trim() : "";
   const address = typeof body?.address === "string" ? body.address.trim() : "";
   const imageUrl = typeof body?.image_url === "string" ? body.image_url.trim() : "";
+  const ownerName = typeof body?.owner_name === "string" ? body.owner_name.trim() : "";
+  const ownerEmail = typeof body?.owner_email === "string" ? body.owner_email.trim().toLowerCase() : "";
+  const ownerPassword = typeof body?.owner_password === "string" ? body.owner_password : "";
+  const hasOwner = Boolean(ownerName || ownerEmail || ownerPassword);
   if (!name || name.length > 160 || imageUrl.length > 1000) return NextResponse.json({ error: "Shop name and a valid image URL are required." }, { status: 400 });
+  if (hasOwner && (!ownerName || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ownerEmail) || ownerPassword.length < 12)) {
+    return NextResponse.json({ error: "Provide a valid owner name, email, and password of at least 12 characters." }, { status: 400 });
+  }
   try {
     const database = getDatabase();
+    if (hasOwner) await assertRoleEmailAvailable(ownerEmail, "shopkeeper", database);
+    const ownerPasswordHash = hasOwner ? await hashShopkeeperPassword(ownerPassword) : null;
     const connection = await database.getConnection();
     try {
       await connection.beginTransaction();
@@ -35,8 +46,17 @@ export async function POST(request: Request) {
       );
       const shopId = "insertId" in result ? String(result.insertId) : "";
       await connection.execute("INSERT INTO shop_prices (shop_id) VALUES (?)", [shopId]);
+      if (hasOwner) {
+        await connection.execute(
+          `INSERT INTO shopkeeper_accounts
+           (shop_id, name, email, password_hash, is_active, approval_status)
+           VALUES (?, ?, ?, ?, 1, 'Approved')`,
+          [shopId, ownerName, ownerEmail, ownerPasswordHash]
+        );
+      }
       await connection.commit();
       await writeAdminAudit(admin.id, "shop_created", "shop", shopId);
+      if (hasOwner) await writeAdminAudit(admin.id, "shopkeeper_created_with_shop", "shop", shopId);
       return NextResponse.json({ success: true, id: shopId }, { status: 201 });
     } catch (error) {
       await connection.rollback();

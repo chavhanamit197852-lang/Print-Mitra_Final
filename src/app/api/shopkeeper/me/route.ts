@@ -14,7 +14,7 @@ export async function GET() {
     }
 
     return NextResponse.json(
-      { user: shopkeeper },
+      { shopkeeper, user: shopkeeper },
       {
         headers: {
           "Cache-Control": "no-store, max-age=0",

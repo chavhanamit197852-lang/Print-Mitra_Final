@@ -51,7 +51,16 @@ export async function PATCH(request: Request) {
     }
 
     const database = getDatabase();
-    const [result] = await database.execute(
+    const [existing] = await database.execute<RowDataPacket[]>(
+      "SELECT id FROM shop_prices WHERE shop_id = ? LIMIT 1",
+      [shopkeeper.shopId]
+    );
+
+    if (!existing.length) {
+      return NextResponse.json({ error: "Pricing is not configured for this shop." }, { status: 404 });
+    }
+
+    await database.execute(
       `UPDATE shop_prices
        SET black_white_price = ?, colour_price = ?, premium_fee = ?,
            spiral_binding_fee = ?, stapling_fee = ?, a3_multiplier = ?,
@@ -59,10 +68,6 @@ export async function PATCH(request: Request) {
        WHERE shop_id = ?`,
       [...values, shopkeeper.shopId]
     );
-
-    if ("affectedRows" in result && result.affectedRows !== 1) {
-      return NextResponse.json({ error: "Pricing is not configured for this shop." }, { status: 404 });
-    }
 
     return NextResponse.json({ success: true, message: "Pricing updated." });
   } catch (error) {

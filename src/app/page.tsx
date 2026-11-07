@@ -1456,7 +1456,7 @@ export default function StudentDashboard() {
       <div className="mx-auto max-w-[1250px] px-4 pb-20 pt-8 sm:px-8 sm:pt-12 lg:px-10">
         <div className="min-w-0">
           {/* HERO */}
-          <section className="reveal min-w-0 md:hidden">
+          <section className="reveal min-w-0 min-[600px]:hidden">
             <h1 className="max-w-md text-3xl font-bold leading-[1.13] tracking-tight text-[#142B4A] sm:text-4xl 2xl:text-5xl">
               <span className="block">Your documents.</span>
               <span className="mt-2 block sm:ml-8">

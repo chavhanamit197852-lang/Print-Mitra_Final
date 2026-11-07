@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Download, LogOut, RefreshCw, ShieldCheck } from "lucide-react";
+import Image from "next/image";
+import { Download, LogOut, RefreshCw } from "lucide-react";
 
 type DashboardData = {
   students: number;
@@ -82,8 +83,7 @@ export default function AdminDashboardPage() {
   const [analyticsDays, setAnalyticsDays] = useState(30);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [analyticsError, setAnalyticsError] = useState("");
-  const [shopForm, setShopForm] = useState({ name: "", address: "", image_url: "" });
-  const [keeperForm, setKeeperForm] = useState({ name: "", email: "", password: "", shop_id: "" });
+  const [shopForm, setShopForm] = useState({ name: "", address: "", image_url: "", owner_name: "", owner_email: "", owner_password: "" });
 
   const load = useCallback(async () => {
     setError("");
@@ -251,8 +251,8 @@ export default function AdminDashboardPage() {
       <header className="border-b border-gray-200 bg-white">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-5 py-5 sm:px-8">
           <div className="flex items-center gap-3">
-            <div className="rounded-xl bg-orange-50 p-3 text-[#f28c28]"><ShieldCheck size={22} /></div>
-            <div><h1 className="font-bold text-gray-900">PrintMitra Admin</h1><p className="text-xs text-gray-500">Platform control center</p></div>
+            <Image src="/images/logo.png" alt="PrintMitra" width={150} height={72} className="h-12 w-auto object-contain sm:h-14" priority />
+            <div><h1 className="font-bold text-gray-900">Admin</h1><p className="text-xs text-gray-500">Platform control center</p></div>
           </div>
           <div className="flex gap-2">
             <button onClick={() => void load()} className="rounded-xl border border-gray-200 bg-white p-3 text-gray-600"><RefreshCw size={17} /></button>
@@ -375,11 +375,14 @@ export default function AdminDashboardPage() {
                   <>
                     {tab === "shops" && (
                       <>
-                      <form onSubmit={(event) => { event.preventDefault(); void createRecord("/api/admin/shops", shopForm, "shops"); setShopForm({ name: "", address: "", image_url: "" }); }} className="mb-6 grid gap-3 rounded-xl bg-gray-50 p-4 sm:grid-cols-2 lg:grid-cols-4">
-                        <input required maxLength={160} value={shopForm.name} onChange={(event) => setShopForm({ ...shopForm, name: event.target.value })} placeholder="New shop name" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
+                      <form onSubmit={(event) => { event.preventDefault(); void createRecord("/api/admin/shops", shopForm, "shops"); setShopForm({ name: "", address: "", image_url: "", owner_name: "", owner_email: "", owner_password: "" }); }} className="mb-6 grid gap-3 rounded-xl bg-gray-50 p-4 sm:grid-cols-2 lg:grid-cols-3">
+                        <input required maxLength={160} value={shopForm.name} onChange={(event) => setShopForm({ ...shopForm, name: event.target.value })} placeholder="Shop name" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
                         <input maxLength={500} value={shopForm.address} onChange={(event) => setShopForm({ ...shopForm, address: event.target.value })} placeholder="Address" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
                         <input type="url" maxLength={1000} value={shopForm.image_url} onChange={(event) => setShopForm({ ...shopForm, image_url: event.target.value })} placeholder="Shop image URL" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
-                        <button className="rounded-lg bg-[#142B4A] px-4 py-2 text-sm font-semibold text-white">Create shop</button>
+                        <input required maxLength={255} value={shopForm.owner_name} onChange={(event) => setShopForm({ ...shopForm, owner_name: event.target.value })} placeholder="Owner name" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
+                        <input required type="email" maxLength={320} value={shopForm.owner_email} onChange={(event) => setShopForm({ ...shopForm, owner_email: event.target.value })} placeholder="Owner email" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
+                        <input required minLength={12} type="password" value={shopForm.owner_password} onChange={(event) => setShopForm({ ...shopForm, owner_password: event.target.value })} placeholder="Owner password (12+ chars)" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
+                        <button className="rounded-lg bg-[#142B4A] px-4 py-2 text-sm font-semibold text-white sm:col-span-2 lg:col-span-3">Create shop and shopkeeper</button>
                       </form>
                       <RecordTable title="Managed shops" columns={["Shop", "Address", "Orders", "Revenue", "Action"]} rows={(records.shops || []).map((item) => {
                         const shop = item as Record<string, unknown>;
@@ -387,16 +390,6 @@ export default function AdminDashboardPage() {
                       })} />
 
                       <div className="mt-10 border-t border-gray-100 pt-8">
-                        <form onSubmit={(event) => { event.preventDefault(); void createRecord("/api/admin/shopkeepers", keeperForm, "shops"); setKeeperForm({ name: "", email: "", password: "", shop_id: "" }); }} className="mb-6 grid gap-3 rounded-xl bg-gray-50 p-4 sm:grid-cols-2 lg:grid-cols-4">
-                          <input required maxLength={255} value={keeperForm.name} onChange={(event) => setKeeperForm({ ...keeperForm, name: event.target.value })} placeholder="Name" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
-                          <input required type="email" maxLength={320} value={keeperForm.email} onChange={(event) => setKeeperForm({ ...keeperForm, email: event.target.value })} placeholder="Email" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
-                          <input required minLength={12} type="password" value={keeperForm.password} onChange={(event) => setKeeperForm({ ...keeperForm, password: event.target.value })} placeholder="Password (12+ chars)" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
-                          <select required value={keeperForm.shop_id} onChange={(event) => setKeeperForm({ ...keeperForm, shop_id: event.target.value })} className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm">
-                            <option value="">Select shop</option>
-                            {(records.shops || []).map((item) => <option key={String((item as Record<string, unknown>).id)} value={String((item as Record<string, unknown>).id)}>{String((item as Record<string, unknown>).name)}</option>)}
-                          </select>
-                          <button className="rounded-lg bg-[#142B4A] px-4 py-2 text-sm font-semibold text-white sm:col-span-2 lg:col-span-4">Create approved shopkeeper</button>
-                        </form>
                         <RecordTable title="Shopkeeper accounts" columns={["Name", "Email", "Shop", "Status", "Action"]} rows={(records.shopkeepers || []).map((item) => {
                           const keeper = item as Record<string, unknown>;
                           const approved = keeper.approval_status === "Approved";

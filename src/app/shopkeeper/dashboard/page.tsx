@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import Image from "next/image";
 import {
   Store,
   RefreshCw,
@@ -121,7 +122,7 @@ export default function ShopkeeperDashboard() {
       const meResult = await meResponse.json();
 
       if (!meResponse.ok || !meResult.shopkeeper) {
-        throw new Error(meResult.error || "Could not verify shopkeeper account.");
+        throw new Error(meResult.error || "Could not verify shopkeeper account. Please sign in again.");
       }
 
       setShopkeeper(meResult.shopkeeper);
@@ -316,19 +317,17 @@ export default function ShopkeeperDashboard() {
       <header className="border-b border-gray-200 bg-white">
         <div className="mx-auto flex max-w-7xl flex-col justify-between gap-4 px-5 py-5 sm:flex-row sm:items-center sm:px-8">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-orange-50 text-[#f28c28]">
-              <Store size={23} />
-            </div>
+            <Image src="/images/logo.png" alt="PrintMitra" width={150} height={72} className="h-12 w-auto object-contain sm:h-14" priority />
             <div>
               <h1 className="text-lg font-bold text-gray-900">PrintMitra</h1>
               <p className="text-xs text-gray-500">Shopkeeper Portal</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-3">
             <button
               onClick={() => void toggleShop()}
-              className={`flex h-10 items-center gap-2 rounded-xl px-4 text-sm font-semibold ${shopOpen ? "bg-green-50 text-green-700" : "bg-red-50 text-red-700"}`}
+              className={`flex h-10 min-w-0 flex-1 items-center justify-center gap-2 rounded-xl px-3 text-xs font-semibold sm:flex-none sm:px-4 sm:text-sm ${shopOpen ? "bg-green-50 text-green-700" : "bg-red-50 text-red-700"}`}
             >
               {shopOpen ? "Shop open" : "Shop closed"}
             </button>
@@ -336,7 +335,7 @@ export default function ShopkeeperDashboard() {
             <button
               onClick={() => setPricingOpen(true)}
               disabled={!pricing}
-              className="flex h-10 items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+              className="flex h-10 min-w-0 flex-1 items-center justify-center gap-2 rounded-xl border border-gray-200 bg-white px-3 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50 sm:flex-none sm:px-4 sm:text-sm"
             >
               Pricing
             </button>
@@ -344,7 +343,7 @@ export default function ShopkeeperDashboard() {
             <button
               onClick={() => void loadDashboard(true)}
               disabled={refreshing}
-              className="flex h-10 items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+              className="flex h-10 min-w-0 flex-1 items-center justify-center gap-2 rounded-xl border border-gray-200 bg-white px-3 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50 sm:flex-none sm:px-4 sm:text-sm"
             >
               <RefreshCw size={16} className={refreshing ? "animate-spin" : ""} />
               Refresh
@@ -352,7 +351,7 @@ export default function ShopkeeperDashboard() {
 
             <button
               onClick={handleLogout}
-              className="flex h-10 items-center gap-2 rounded-xl border border-gray-200 px-4 text-sm font-semibold text-gray-700 hover:bg-gray-50"
+              className="flex h-10 min-w-0 flex-1 items-center justify-center gap-2 rounded-xl border border-gray-200 px-3 text-xs font-semibold text-gray-700 hover:bg-gray-50 sm:flex-none sm:px-4 sm:text-sm"
             >
               <LogOut size={16} />
               Logout
@@ -407,7 +406,7 @@ export default function ShopkeeperDashboard() {
           </div>
         </section>
 
-        <nav className="mb-6 flex gap-2 overflow-x-auto rounded-2xl bg-white p-2 shadow-sm">
+        <nav className="mb-6 grid grid-cols-1 gap-2 rounded-2xl bg-white p-2 shadow-sm min-[420px]:grid-cols-3">
           {([
             ["orders", "Print orders"],
             ["support", "Admin support"],
@@ -417,7 +416,7 @@ export default function ShopkeeperDashboard() {
               key={value}
               type="button"
               onClick={() => setTab(value)}
-              className={`whitespace-nowrap rounded-xl px-4 py-2 text-sm font-semibold ${
+              className={`rounded-xl px-3 py-2 text-xs font-semibold sm:px-4 sm:text-sm ${
                 tab === value ? "bg-[#142B4A] text-white" : "text-gray-500 hover:bg-gray-50"
               }`}
             >
@@ -673,7 +672,7 @@ export default function ShopkeeperDashboard() {
 
       {pricingOpen && pricing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/40 px-4">
-          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5 shadow-xl sm:p-6">
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-lg font-bold text-gray-900">Shop pricing</h2>
