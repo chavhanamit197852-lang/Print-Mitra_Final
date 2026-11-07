@@ -6,7 +6,9 @@ type ShopRow = RowDataPacket & {
   id: number | string;
   name: string;
   address: string | null;
+  image_url: string | null;
   is_active: number;
+  is_open: number;
   black_white_price: number | string | null;
   colour_price: number | string | null;
   premium_fee: number | string | null;
@@ -22,7 +24,7 @@ export async function GET() {
     const database = getDatabase();
     const [rows] = await database.execute<ShopRow[]>(
       `SELECT
-         s.id, s.name, s.address, s.is_active,
+         s.id, s.name, s.address, s.image_url, s.is_active, s.is_open,
          p.black_white_price, p.colour_price, p.premium_fee,
          p.spiral_binding_fee, p.stapling_fee, p.a3_multiplier,
          p.double_sided_multiplier, p.updated_at AS prices_updated_at
@@ -40,7 +42,9 @@ export async function GET() {
             id: String(shop.id),
             name: shop.name,
             address: shop.address,
+            imageUrl: shop.image_url,
             isActive: Boolean(shop.is_active),
+            isOpen: Boolean(shop.is_open),
             prices: shop.black_white_price === null ? null : {
               blackWhite: Number(shop.black_white_price),
               colour: Number(shop.colour_price),

@@ -6,8 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "typecheck": "tsc --noEmit",
-    "admin:provision": "node --env-file=.env.local scripts/create-admin.mjs",
-    "notifications:process": "node --env-file=.env.local scripts/process-notification-outbox.mjs",
+    "admin:provision": "node --env-file=.env.local ../backend/scripts/create-admin.mjs",
+    "notifications:process": "node --env-file=.env.local ../backend/scripts/process-notification-outbox.mjs",
     "start": "next start",
     "lint": "eslint"
   },

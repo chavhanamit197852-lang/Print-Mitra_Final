@@ -46,9 +46,9 @@ export async function GET(request: Request) {
 
     if (search) {
       conditions.push(
-        "(CAST(o.id AS CHAR) = ? OR d.file_name LIKE ? OR u.name LIKE ? OR u.email LIKE ?)"
+        "(CAST(o.id AS CHAR) = ? OR o.otp = ? OR d.file_name LIKE ? OR u.name LIKE ? OR u.email LIKE ?)"
       );
-      values.push(search, `%${search}%`, `%${search}%`, `%${search}%`);
+      values.push(search, search, `%${search}%`, `%${search}%`, `%${search}%`);
     }
 
     const whereClause = conditions.join(" AND ");

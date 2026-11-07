@@ -4,6 +4,7 @@ import { getDatabase } from "@/lib/db";
 import { writeAdminAudit } from "@/lib/admin-audit";
 import { hashShopkeeperPassword } from "@/lib/shopkeeper-auth";
 import type { RowDataPacket } from "mysql2";
+import { assertRoleEmailAvailable } from "@/lib/role-email";
 
 export async function GET() {
   if (!(await getAdminSession())) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
@@ -33,6 +34,12 @@ export async function POST(request: Request) {
 
     const passwordHash = await hashShopkeeperPassword(password);
     const database = getDatabase();
+    await assertRoleEmailAvailable(email, "shopkeeper", database);
+    const [shopRows] = await database.execute<RowDataPacket[]>(
+      "SELECT id FROM shops WHERE id = ? AND is_active = 1 LIMIT 1",
+      [shopId]
+    );
+    if (!shopRows.length) return NextResponse.json({ error: "Select an active shop." }, { status: 400 });
     const [result] = await database.execute(
       `INSERT INTO shopkeeper_accounts
        (shop_id, name, email, password_hash, is_active, approval_status)

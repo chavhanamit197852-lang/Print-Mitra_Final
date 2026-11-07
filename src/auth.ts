@@ -1,6 +1,7 @@
 import NextAuth from "next-auth";
 import Google from "next-auth/providers/google";
 import { getDatabase } from "@/lib/db";
+import { assertRoleEmailAvailable } from "@/lib/role-email";
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   providers: [
@@ -24,6 +25,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         const email = user.email || "";
         const image = user.image || null;
 
+        await assertRoleEmailAvailable(email, "student", database);
         await database.execute(
           `INSERT INTO users (google_id, name, email, image)
            VALUES (?, ?, ?, ?)

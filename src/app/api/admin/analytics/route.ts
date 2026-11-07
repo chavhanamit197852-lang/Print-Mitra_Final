@@ -41,8 +41,23 @@ export async function GET(request: Request) {
        LIMIT 10`,
       [days]
     );
+    const [users] = await database.execute<RowDataPacket[]>(
+      `SELECT DATE(created_at) AS date, COUNT(*) AS users
+       FROM users
+       WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+       GROUP BY DATE(created_at)
+       ORDER BY date ASC`,
+      [days]
+    );
+    const [periods] = await database.execute<RowDataPacket[]>(
+      `SELECT
+         COALESCE(SUM(CASE WHEN created_at >= DATE_SUB(CURDATE(), INTERVAL 1 DAY) AND status = 'Completed' THEN total_amount ELSE 0 END), 0) AS daily_revenue,
+         COALESCE(SUM(CASE WHEN created_at >= DATE_SUB(CURDATE(), INTERVAL 7 DAY) AND status = 'Completed' THEN total_amount ELSE 0 END), 0) AS weekly_revenue,
+         COALESCE(SUM(CASE WHEN created_at >= DATE_SUB(CURDATE(), INTERVAL 30 DAY) AND status = 'Completed' THEN total_amount ELSE 0 END), 0) AS monthly_revenue
+       FROM print_orders`
+    );
 
-    return NextResponse.json({ days, daily, statuses, shops });
+    return NextResponse.json({ days, daily, statuses, shops, users, periods: periods[0] || {} });
   } catch (error) {
     console.error("Admin analytics failed:", error);
     return NextResponse.json({ error: "Could not load analytics." }, { status: 500 });

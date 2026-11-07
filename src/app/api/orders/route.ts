@@ -303,6 +303,7 @@ export async function POST(request: NextRequest) {
        WHERE name COLLATE utf8mb4_unicode_ci =
              ? COLLATE utf8mb4_unicode_ci
          AND is_active = 1
+             AND is_open = 1
        LIMIT 1
        FOR UPDATE`,
       [shopName]

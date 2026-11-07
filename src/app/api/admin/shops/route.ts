@@ -7,7 +7,7 @@ import type { RowDataPacket } from "mysql2";
 export async function GET() {
   if (!(await getAdminSession())) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   const [rows] = await getDatabase().execute<RowDataPacket[]>(
-    `SELECT s.id, s.name, s.address, s.is_active, s.created_at,
+    `SELECT s.id, s.name, s.address, s.image_url, s.is_active, s.is_open, s.created_at,
             COUNT(DISTINCT o.id) AS orders,
             COALESCE(SUM(CASE WHEN o.status = 'Completed' THEN o.total_amount ELSE 0 END), 0) AS revenue
      FROM shops s LEFT JOIN print_orders o ON o.shop_id = s.id
@@ -22,15 +22,16 @@ export async function POST(request: Request) {
   const body = await request.json();
   const name = typeof body?.name === "string" ? body.name.trim() : "";
   const address = typeof body?.address === "string" ? body.address.trim() : "";
-  if (!name || name.length > 160) return NextResponse.json({ error: "Shop name is required." }, { status: 400 });
+  const imageUrl = typeof body?.image_url === "string" ? body.image_url.trim() : "";
+  if (!name || name.length > 160 || imageUrl.length > 1000) return NextResponse.json({ error: "Shop name and a valid image URL are required." }, { status: 400 });
   try {
     const database = getDatabase();
     const connection = await database.getConnection();
     try {
       await connection.beginTransaction();
       const [result] = await connection.execute(
-        "INSERT INTO shops (name, address, is_active) VALUES (?, ?, 1)",
-        [name, address || null]
+        "INSERT INTO shops (name, address, image_url, is_active, is_open) VALUES (?, ?, ?, 1, 1)",
+        [name, address || null, imageUrl || null]
       );
       const shopId = "insertId" in result ? String(result.insertId) : "";
       await connection.execute("INSERT INTO shop_prices (shop_id) VALUES (?)", [shopId]);
@@ -57,12 +58,14 @@ export async function PATCH(request: Request) {
   const active = body?.is_active;
   const name = typeof body?.name === "string" ? body.name.trim() : "";
   const address = typeof body?.address === "string" ? body.address.trim() : "";
-  if (!Number.isInteger(id) || typeof active !== "boolean" || !name || name.length > 160) {
+  const imageUrl = typeof body?.image_url === "string" ? body.image_url.trim() : "";
+  const open = typeof body?.is_open === "boolean" ? body.is_open : true;
+  if (!Number.isInteger(id) || typeof active !== "boolean" || !name || name.length > 160 || imageUrl.length > 1000) {
     return NextResponse.json({ error: "Invalid shop details." }, { status: 400 });
   }
   await getDatabase().execute(
-    "UPDATE shops SET name = ?, address = ?, is_active = ? WHERE id = ?",
-    [name, address || null, active ? 1 : 0, id]
+    "UPDATE shops SET name = ?, address = ?, image_url = ?, is_active = ?, is_open = ? WHERE id = ?",
+    [name, address || null, imageUrl || null, active ? 1 : 0, open ? 1 : 0, id]
   );
   await writeAdminAudit(admin.id, active ? "shop_activated" : "shop_deactivated", "shop", String(id));
   return NextResponse.json({ success: true });

@@ -22,11 +22,13 @@ type DashboardData = {
   }>;
 };
 
-type AdminTab = "overview" | "applications" | "shops" | "shopkeepers" | "users" | "orders" | "audit";
+type AdminTab = "overview" | "shops" | "users" | "orders" | "audit" | "support" | "changeRequests";
 type AnalyticsData = {
   daily: Array<{ date: string; orders: number | string; revenue: number | string }>;
   statuses: Array<{ status: string; total: number | string }>;
   shops: Array<{ shop_name: string; orders: number | string; revenue: number | string }>;
+  users: Array<{ date: string; users: number | string }>;
+  periods: { daily_revenue?: number | string; weekly_revenue?: number | string; monthly_revenue?: number | string };
 };
 
 function money(value: number) {
@@ -80,7 +82,7 @@ export default function AdminDashboardPage() {
   const [analyticsDays, setAnalyticsDays] = useState(30);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [analyticsError, setAnalyticsError] = useState("");
-  const [shopForm, setShopForm] = useState({ name: "", address: "" });
+  const [shopForm, setShopForm] = useState({ name: "", address: "", image_url: "" });
   const [keeperForm, setKeeperForm] = useState({ name: "", email: "", password: "", shop_id: "" });
 
   const load = useCallback(async () => {
@@ -106,20 +108,20 @@ export default function AdminDashboardPage() {
     setRecordLoading(true);
     setRecordError("");
     const endpoint: Record<Exclude<AdminTab, "overview">, string> = {
-      applications: "/api/admin/applications",
       shops: "/api/admin/shops",
-      shopkeepers: "/api/admin/shopkeepers",
       users: "/api/admin/users",
       orders: "/api/admin/orders",
       audit: "/api/admin/audit-logs",
+      support: "/api/admin/complaints",
+      changeRequests: "/api/admin/change-requests",
     };
     const key: Record<Exclude<AdminTab, "overview">, string> = {
-      applications: "applications",
       shops: "shops",
-      shopkeepers: "shopkeepers",
       users: "users",
       orders: "orders",
       audit: "logs",
+      support: "complaints",
+      changeRequests: "requests",
     };
     try {
       const response = await fetch(endpoint[nextTab], { cache: "no-store" });
@@ -130,11 +132,16 @@ export default function AdminDashboardPage() {
       }
       if (!response.ok) throw new Error(result.error || "Could not load records.");
       setRecords((previous) => ({ ...previous, [key[nextTab]]: result[key[nextTab]] || result.orders || [] }));
-      if (nextTab === "shopkeepers") {
+      if (nextTab === "shops") {
         const shopsResponse = await fetch("/api/admin/shops", { cache: "no-store" });
         const shopsResult = await shopsResponse.json();
         if (shopsResponse.ok) {
           setRecords((previous) => ({ ...previous, shops: shopsResult.shops || [] }));
+        }
+        const shopkeepersResponse = await fetch("/api/admin/shopkeepers", { cache: "no-store" });
+        const shopkeepersResult = await shopkeepersResponse.json();
+        if (shopkeepersResponse.ok) {
+          setRecords((previous) => ({ ...previous, shopkeepers: shopkeepersResult.shopkeepers || [] }));
         }
       }
     } catch (err) {
@@ -153,6 +160,7 @@ export default function AdminDashboardPage() {
 
   async function updateRecord(endpoint: string, body: Record<string, unknown>, nextTab = tab) {
     setRecordError("");
+    if (!window.confirm("Confirm this sensitive admin action?")) return;
     try {
       const response = await fetch(endpoint, {
         method: "PATCH",
@@ -183,6 +191,21 @@ export default function AdminDashboardPage() {
     } catch (err) {
       setRecordError(err instanceof Error ? err.message : "Could not create record.");
     }
+  }
+
+  function editShop(shop: Record<string, unknown>) {
+    const name = window.prompt("Shop name", String(shop.name || ""));
+    if (!name) return;
+    const address = window.prompt("Shop address", String(shop.address || "")) || "";
+    const imageUrl = window.prompt("Shop image URL", String(shop.image_url || "")) || "";
+    void updateRecord("/api/admin/shops", {
+      id: shop.id,
+      name,
+      address,
+      image_url: imageUrl,
+      is_active: Boolean(shop.is_active),
+      is_open: Boolean(shop.is_open),
+    }, "shops");
   }
 
   useEffect(() => {
@@ -244,12 +267,12 @@ export default function AdminDashboardPage() {
             <nav className="mb-8 flex gap-2 overflow-x-auto rounded-2xl bg-white p-2 shadow-sm">
               {([
                 ["overview", "Overview"],
-                ["applications", "Shop applications"],
-                ["shops", "Shops"],
-                ["shopkeepers", "Shopkeepers"],
+                ["shops", "Shops & shopkeepers"],
                 ["users", "Students"],
                 ["orders", "All orders"],
                 ["audit", "Audit log"],
+                ["support", "Support"],
+                ["changeRequests", "Change requests"],
               ] as const).map(([value, label]) => (
                 <button
                   key={value}
@@ -263,6 +286,7 @@ export default function AdminDashboardPage() {
                 </button>
               ))}
             </nav>
+            {tab === "overview" && <>
             <h2 className="text-3xl font-bold text-gray-900">Platform overview</h2>
             <p className="mt-2 text-sm text-gray-500">Live figures from the PrintMitra database.</p>
             <section className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -277,6 +301,7 @@ export default function AdminDashboardPage() {
                 ["Completed revenue", money(data.completedRevenue)],
               ].map(([label, value]) => <div key={String(label)} className="rounded-2xl bg-white p-5 shadow-sm"><p className="text-sm text-gray-500">{label}</p><p className="mt-3 text-2xl font-bold text-gray-900">{value}</p></div>)}
             </section>
+            </>}
             {tab === "overview" && <section className="mt-8 space-y-6">
               <div className="flex flex-col gap-3 rounded-2xl bg-white p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-6">
                 <div>
@@ -310,6 +335,16 @@ export default function AdminDashboardPage() {
                         </div>;
                       })}
                     </div>
+                    <div className="rounded-2xl bg-white p-5 shadow-sm sm:p-6">
+                      <h3 className="text-lg font-bold text-gray-900">Revenue periods</h3>
+                      <div className="mt-5 grid grid-cols-3 gap-3 text-center">
+                        {[["Daily", analytics.periods.daily_revenue], ["Weekly", analytics.periods.weekly_revenue], ["Monthly", analytics.periods.monthly_revenue]].map(([label, value]) => <div key={String(label)} className="rounded-xl bg-orange-50 p-3"><p className="text-xs text-gray-500">{label}</p><p className="mt-1 text-sm font-bold text-gray-900">{money(Number(value || 0))}</p></div>)}
+                      </div>
+                      <h3 className="mt-6 text-lg font-bold text-gray-900">New users</h3>
+                      <div className="mt-4 flex h-24 items-end gap-1">
+                        {analytics.users.map((entry) => <div key={String(entry.date)} title={`${entry.date}: ${entry.users} users`} className="flex-1 rounded-t bg-[#142B4A]" style={{ height: `${Math.max(8, Number(entry.users) * 25)}%` }} />)}
+                      </div>
+                    </div>
                   </div>
                   <div className="rounded-2xl bg-white p-5 shadow-sm sm:p-6">
                     <h3 className="text-lg font-bold text-gray-900">Order status</h3>
@@ -338,57 +373,36 @@ export default function AdminDashboardPage() {
                 {recordError && <p className="mb-4 rounded-xl bg-red-50 p-3 text-sm text-red-700">{recordError}</p>}
                 {recordLoading ? <p className="py-12 text-center text-sm text-gray-500">Loading records...</p> : (
                   <>
-                    {tab === "applications" && (
-                      <RecordTable
-                        title="Shop applications"
-                        columns={["Shop", "Contact", "Email", "Status", "Action"]}
-                        rows={(records.applications || []).map((item) => {
-                          const application = item as Record<string, unknown>;
-                          return [
-                            String(application.shop_name),
-                            String(application.contact_name),
-                            String(application.email),
-                            String(application.status),
-                            application.status === "Pending" ? (
-                              <span key="action" className="flex gap-2">
-                                <button onClick={() => void updateRecord("/api/admin/applications", { id: application.id, status: "Approved" })} className="rounded-lg bg-green-50 px-2 py-1 text-xs font-semibold text-green-700">Approve</button>
-                                <button onClick={() => void updateRecord("/api/admin/applications", { id: application.id, status: "Rejected", reason: "Application did not meet approval requirements." })} className="rounded-lg bg-red-50 px-2 py-1 text-xs font-semibold text-red-700">Reject</button>
-                              </span>
-                            ) : "—",
-                          ];
-                        })}
-                      />
-                    )}
                     {tab === "shops" && (
                       <>
-                      <form onSubmit={(event) => { event.preventDefault(); void createRecord("/api/admin/shops", shopForm, "shops"); setShopForm({ name: "", address: "" }); }} className="mb-6 grid gap-3 rounded-xl bg-gray-50 p-4 sm:grid-cols-[1fr_1fr_auto]">
+                      <form onSubmit={(event) => { event.preventDefault(); void createRecord("/api/admin/shops", shopForm, "shops"); setShopForm({ name: "", address: "", image_url: "" }); }} className="mb-6 grid gap-3 rounded-xl bg-gray-50 p-4 sm:grid-cols-2 lg:grid-cols-4">
                         <input required maxLength={160} value={shopForm.name} onChange={(event) => setShopForm({ ...shopForm, name: event.target.value })} placeholder="New shop name" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
                         <input maxLength={500} value={shopForm.address} onChange={(event) => setShopForm({ ...shopForm, address: event.target.value })} placeholder="Address" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
+                        <input type="url" maxLength={1000} value={shopForm.image_url} onChange={(event) => setShopForm({ ...shopForm, image_url: event.target.value })} placeholder="Shop image URL" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
                         <button className="rounded-lg bg-[#142B4A] px-4 py-2 text-sm font-semibold text-white">Create shop</button>
                       </form>
                       <RecordTable title="Managed shops" columns={["Shop", "Address", "Orders", "Revenue", "Action"]} rows={(records.shops || []).map((item) => {
                         const shop = item as Record<string, unknown>;
-                        return [String(shop.name), String(shop.address || "—"), String(shop.orders), money(Number(shop.revenue || 0)), <button key="action" onClick={() => void updateRecord("/api/admin/shops", { id: shop.id, name: shop.name, address: shop.address || "", is_active: !Boolean(shop.is_active) })} className="rounded-lg bg-gray-100 px-2 py-1 text-xs font-semibold text-gray-700">{shop.is_active ? "Deactivate" : "Activate"}</button>];
+                        return [String(shop.name), String(shop.address || "—"), String(shop.orders), money(Number(shop.revenue || 0)), <span key="action" className="flex gap-2"><button onClick={() => editShop(shop)} className="rounded-lg bg-blue-50 px-2 py-1 text-xs font-semibold text-blue-700">Edit</button><button onClick={() => void updateRecord("/api/admin/shops", { id: shop.id, name: shop.name, address: shop.address || "", image_url: shop.image_url || "", is_active: !Boolean(shop.is_active), is_open: Boolean(shop.is_open) })} className="rounded-lg bg-gray-100 px-2 py-1 text-xs font-semibold text-gray-700">{shop.is_active ? "Suspend" : "Activate"}</button></span>];
                       })} />
-                      </>
-                    )}
-                    {tab === "shopkeepers" && (
-                      <>
-                      <form onSubmit={(event) => { event.preventDefault(); void createRecord("/api/admin/shopkeepers", keeperForm, "shopkeepers"); setKeeperForm({ name: "", email: "", password: "", shop_id: "" }); }} className="mb-6 grid gap-3 rounded-xl bg-gray-50 p-4 sm:grid-cols-2 lg:grid-cols-4">
-                        <input required maxLength={255} value={keeperForm.name} onChange={(event) => setKeeperForm({ ...keeperForm, name: event.target.value })} placeholder="Name" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
-                        <input required type="email" maxLength={320} value={keeperForm.email} onChange={(event) => setKeeperForm({ ...keeperForm, email: event.target.value })} placeholder="Email" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
-                        <input required minLength={12} type="password" value={keeperForm.password} onChange={(event) => setKeeperForm({ ...keeperForm, password: event.target.value })} placeholder="Password (12+ chars)" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
-                        <select required value={keeperForm.shop_id} onChange={(event) => setKeeperForm({ ...keeperForm, shop_id: event.target.value })} className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm">
-                          <option value="">Select shop</option>
-                          {(records.shops || []).map((item) => <option key={String((item as Record<string, unknown>).id)} value={String((item as Record<string, unknown>).id)}>{String((item as Record<string, unknown>).name)}</option>)}
-                        </select>
-                        <button className="rounded-lg bg-[#142B4A] px-4 py-2 text-sm font-semibold text-white sm:col-span-2 lg:col-span-4">Create approved shopkeeper</button>
-                      </form>
-                      <RecordTable title="Shopkeeper accounts" columns={["Name", "Email", "Shop", "Status", "Action"]} rows={(records.shopkeepers || []).map((item) => {
-                        const keeper = item as Record<string, unknown>;
-                        const approved = keeper.approval_status === "Approved";
-                        return [String(keeper.name), String(keeper.email), String(keeper.shop_name), String(keeper.approval_status), <button key="action" onClick={() => void updateRecord("/api/admin/shopkeepers", { id: keeper.id, approval_status: approved ? "Suspended" : "Approved", is_active: !approved, reason: approved ? "Suspended by administrator." : "" })} className="rounded-lg bg-gray-100 px-2 py-1 text-xs font-semibold text-gray-700">{approved ? "Suspend" : "Approve"}</button>];
-                      })} />
+
+                      <div className="mt-10 border-t border-gray-100 pt-8">
+                        <form onSubmit={(event) => { event.preventDefault(); void createRecord("/api/admin/shopkeepers", keeperForm, "shops"); setKeeperForm({ name: "", email: "", password: "", shop_id: "" }); }} className="mb-6 grid gap-3 rounded-xl bg-gray-50 p-4 sm:grid-cols-2 lg:grid-cols-4">
+                          <input required maxLength={255} value={keeperForm.name} onChange={(event) => setKeeperForm({ ...keeperForm, name: event.target.value })} placeholder="Name" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
+                          <input required type="email" maxLength={320} value={keeperForm.email} onChange={(event) => setKeeperForm({ ...keeperForm, email: event.target.value })} placeholder="Email" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
+                          <input required minLength={12} type="password" value={keeperForm.password} onChange={(event) => setKeeperForm({ ...keeperForm, password: event.target.value })} placeholder="Password (12+ chars)" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
+                          <select required value={keeperForm.shop_id} onChange={(event) => setKeeperForm({ ...keeperForm, shop_id: event.target.value })} className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm">
+                            <option value="">Select shop</option>
+                            {(records.shops || []).map((item) => <option key={String((item as Record<string, unknown>).id)} value={String((item as Record<string, unknown>).id)}>{String((item as Record<string, unknown>).name)}</option>)}
+                          </select>
+                          <button className="rounded-lg bg-[#142B4A] px-4 py-2 text-sm font-semibold text-white sm:col-span-2 lg:col-span-4">Create approved shopkeeper</button>
+                        </form>
+                        <RecordTable title="Shopkeeper accounts" columns={["Name", "Email", "Shop", "Status", "Action"]} rows={(records.shopkeepers || []).map((item) => {
+                          const keeper = item as Record<string, unknown>;
+                          const approved = keeper.approval_status === "Approved";
+                          return [String(keeper.name), String(keeper.email), String(keeper.shop_name), String(keeper.approval_status), <button key="action" onClick={() => void updateRecord("/api/admin/shopkeepers", { id: keeper.id, approval_status: approved ? "Suspended" : "Approved", is_active: !approved, reason: approved ? "Suspended by administrator." : "" })} className="rounded-lg bg-gray-100 px-2 py-1 text-xs font-semibold text-gray-700">{approved ? "Suspend" : "Approve"}</button>];
+                        })} />
+                      </div>
                       </>
                     )}
                     {tab === "users" && (
@@ -412,6 +426,21 @@ export default function AdminDashboardPage() {
                       <RecordTable title="Administrative audit log" columns={["Action", "Entity", "Admin", "Reason", "Date"]} rows={(records.logs || []).map((item) => {
                         const log = item as Record<string, unknown>;
                         return [String(log.action), `${log.entity_type} ${log.entity_id || ""}`, String(log.admin_name), String(log.reason || "—"), String(log.created_at)];
+                      })} />
+                    )}
+                    {tab === "support" && (
+                      <RecordTable title="Student and shopkeeper complaints" columns={["Subject", "Reporter", "Description", "Status", "Action"]} rows={(records.complaints || []).map((item) => {
+                        const complaint = item as Record<string, unknown>;
+                        return [String(complaint.subject), String(complaint.student_email || complaint.shopkeeper_email || "—"), String(complaint.description), String(complaint.status), <button key="action" onClick={() => {
+                          const resolution = window.prompt("Resolution");
+                          if (resolution) void updateRecord("/api/admin/complaints", { id: complaint.id, status: "Resolved", resolution }, "support");
+                        }} className="rounded-lg bg-green-50 px-2 py-1 text-xs font-semibold text-green-700">Resolve</button>];
+                      })} />
+                    )}
+                    {tab === "changeRequests" && (
+                      <RecordTable title="Shopkeeper change requests" columns={["Shop", "Shopkeeper", "Reason", "Status", "Action"]} rows={(records.requests || []).map((item) => {
+                        const request = item as Record<string, unknown>;
+                        return [String(request.shop_name), String(request.shopkeeper_email), String(request.reason), String(request.status), request.status === "Pending" ? <span key="action" className="flex gap-2"><button onClick={() => void updateRecord("/api/admin/change-requests", { id: request.id, status: "Approved", reason: "Approved by administrator." }, "changeRequests")} className="rounded-lg bg-green-50 px-2 py-1 text-xs font-semibold text-green-700">Approve</button><button onClick={() => void updateRecord("/api/admin/change-requests", { id: request.id, status: "Rejected", reason: "Rejected by administrator." }, "changeRequests")} className="rounded-lg bg-red-50 px-2 py-1 text-xs font-semibold text-red-700">Reject</button></span> : "—"];
                       })} />
                     )}
                   </>

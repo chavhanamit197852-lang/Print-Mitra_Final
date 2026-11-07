@@ -19,6 +19,7 @@ import {
   Printer,
   KeyRound,
   Bell,
+  RefreshCw,
 } from "lucide-react";
 
 type PrintOrder = {
@@ -59,6 +60,8 @@ type Shop = {
   id: string;
   name: string;
   address: string | null;
+  imageUrl: string | null;
+  isOpen: boolean;
   prices: {
     blackWhite: number;
     colour: number;
@@ -154,7 +157,7 @@ export default function StudentDashboard() {
   const [walkthroughOpen, setWalkthroughOpen] = useState(true);
   const [walkthroughReady, setWalkthroughReady] = useState(false);
   const [expandedDocumentIndex, setExpandedDocumentIndex] = useState<number | null>(0);
-  const [sameSettingsForAll, setSameSettingsForAll] = useState(false);
+  const [ordersRefreshToken, setOrdersRefreshToken] = useState(0);
   const [checkoutStage, setCheckoutStage] = useState<
     "editing" | "summary" | "shop" | "otp" | "dashboard"
   >("editing");
@@ -168,6 +171,10 @@ export default function StudentDashboard() {
   const [notifications, setNotifications] = useState<UserNotification[]>([]);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [complaintOpen, setComplaintOpen] = useState(false);
+  const [studentComplaint, setStudentComplaint] = useState({ subject: "", description: "", order_id: "" });
+  const [detailOrder, setDetailOrder] = useState<{ order: Record<string, unknown>; documents: Array<Record<string, unknown>> } | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
 
   // Scroll reveal animation
   useEffect(() => {
@@ -258,7 +265,7 @@ export default function StudentDashboard() {
     return () => {
       cancelled = true;
     };
-  }, [authStatus]);
+  }, [authStatus, ordersRefreshToken]);
 
   const loadNotifications = useCallback(async () => {
     if (authStatus !== "authenticated") {
@@ -338,6 +345,41 @@ export default function StudentDashboard() {
           ? requestError.message
           : "Could not update notifications."
       );
+    }
+  };
+
+  const submitStudentComplaint = async () => {
+    try {
+      const response = await fetch("/api/support/complaints", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subject: studentComplaint.subject,
+          description: studentComplaint.description,
+          order_id: studentComplaint.order_id || undefined,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not submit complaint.");
+      setStudentComplaint({ subject: "", description: "", order_id: "" });
+      setComplaintOpen(false);
+      setError("Your complaint was sent to PrintMitra support.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not submit complaint.");
+    }
+  };
+
+  const viewOrderDetails = async (orderId: string) => {
+    setDetailLoading(true);
+    try {
+      const response = await fetch(`/api/me/orders/${orderId.replace("PM-", "")}`, { cache: "no-store" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not load order details.");
+      setDetailOrder(result);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not load order details.");
+    } finally {
+      setDetailLoading(false);
     }
   };
 
@@ -597,7 +639,7 @@ export default function StudentDashboard() {
   ) => {
     setDocuments((previous) =>
       previous.map((item, documentIndex) => {
-        if (documentIndex === index || sameSettingsForAll) {
+        if (documentIndex === index) {
           return {
             ...item,
             settings: { ...item.settings, ...settings },
@@ -607,6 +649,40 @@ export default function StudentDashboard() {
         return item;
       })
     );
+  };
+
+  const applySettingsToAll = (index: number) => {
+    const source = documents[index];
+    if (!source) return;
+    setDocuments((previous) =>
+      previous.map((item) => ({
+        ...item,
+        settings: { ...source.settings },
+      }))
+    );
+  };
+
+  const getSelectedPageCount = (settings: PrintSettings, totalPages: number) => {
+    if (settings.pageRange === "All pages") return totalPages;
+    const selected = new Set<number>();
+    for (const part of settings.customPageRange.split(",")) {
+      const segment = part.trim();
+      const range = segment.match(/^(\d+)\s*-\s*(\d+)$/);
+      const single = segment.match(/^(\d+)$/);
+      if (range) {
+        const start = Number(range[1]);
+        const end = Number(range[2]);
+        if (start < 1 || end < start || end > totalPages) return 0;
+        for (let page = start; page <= end; page += 1) selected.add(page);
+      } else if (single) {
+        const page = Number(single[1]);
+        if (page < 1 || page > totalPages) return 0;
+        selected.add(page);
+      } else {
+        return 0;
+      }
+    }
+    return selected.size;
   };
 
   // Client-side price estimate.
@@ -635,15 +711,16 @@ export default function StudentDashboard() {
     const paperMultiplier =
       settings.paperSize === "A3" ? prices?.a3Multiplier ?? 1.5 : 1;
 
+    const selectedPages = getSelectedPageCount(settings, item.pages);
     return Math.round(
-      item.pages *
+      (selectedPages *
         settings.copies *
         baseRate *
         sideMultiplier *
         paperMultiplier +
         qualityFee +
-        bindingFee
-    );
+        bindingFee) * 100
+    ) / 100;
   };
 
   const totalAmount = documents.reduce(
@@ -660,6 +737,14 @@ export default function StudentDashboard() {
 
     if (!documents.length || !selectedShop) {
       setError("Please add documents and select a printing shop.");
+      return;
+    }
+
+    const hasInvalidRange = documents.some(
+      (item) => getSelectedPageCount(item.settings, item.pages) === 0
+    );
+    if (hasInvalidRange) {
+      setError("Please enter a valid custom page range for every document.");
       return;
     }
 
@@ -1062,7 +1147,7 @@ export default function StudentDashboard() {
                       <p className="rounded-xl border border-orange-100 bg-orange-50 p-4 text-sm text-orange-800">
                         No active printing shops are available right now.
                       </p>
-                    ) : shops.map((shop) => (
+                    ) : shops.filter((shop) => shop.isOpen).map((shop) => (
                       <button
                         key={shop.name}
                         type="button"
@@ -1073,7 +1158,13 @@ export default function StudentDashboard() {
                             : "border-gray-100 hover:border-orange-200"
                         }`}
                       >
-                        <span>
+                        <span className="flex min-w-0 items-center gap-3">
+                          {shop.imageUrl ? (
+                            <img src={shop.imageUrl} alt="" className="h-12 w-12 shrink-0 rounded-xl object-cover" />
+                          ) : (
+                            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-orange-50 text-lg">🏪</span>
+                          )}
+                          <span>
                           <span className="block font-semibold">
                             {shop.name}
                           </span>
@@ -1086,6 +1177,7 @@ export default function StudentDashboard() {
                               {shop.prices.colour}
                             </span>
                           )}
+                          </span>
                         </span>
 
                         {selectedShop === shop.name && (
@@ -1642,30 +1734,13 @@ export default function StudentDashboard() {
                             </div>
                           </div>
 
-                          <label className="mb-4 flex cursor-pointer items-center gap-2 text-sm font-semibold text-[#142B4A]">
-                            <input
-                              type="checkbox"
-                              checked={sameSettingsForAll}
-                              onChange={(event) => {
-                                const checked = event.target.checked;
-                                setSameSettingsForAll(checked);
-
-                                if (checked) {
-                                  const sharedSettings =
-                                    documents[index].settings;
-
-                                  setDocuments((previous) =>
-                                    previous.map((document) => ({
-                                      ...document,
-                                      settings: { ...sharedSettings },
-                                    }))
-                                  );
-                                }
-                              }}
-                              className="h-4 w-4 accent-[#F28C28]"
-                            />
-                            Apply the same settings to all documents
-                          </label>
+                          <button
+                            type="button"
+                            onClick={() => applySettingsToAll(index)}
+                            className="mb-4 rounded-lg bg-orange-50 px-3 py-2 text-left text-sm font-semibold text-[#F28C28] transition hover:bg-orange-100"
+                          >
+                            Apply this document&apos;s settings to all documents
+                          </button>
 
                           <div className="grid gap-3 min-[520px]:grid-cols-2">
                             <label className="text-xs font-semibold text-gray-500">
@@ -1939,24 +2014,29 @@ export default function StudentDashboard() {
               </p>
             </div>
 
-            {orders.length > 3 && (
-              <button
-                type="button"
-                onClick={() =>
-                  setShowAllOrders((previous) => !previous)
-                }
-                className="inline-flex items-center gap-2 self-start text-sm font-semibold text-[#F28C28] transition hover:gap-3 sm:self-auto"
-              >
-                {showAllOrders ? "Show less" : "View all history"}
-
-                <ChevronRight
-                  size={18}
-                  className={`transition-transform ${
-                    showAllOrders ? "rotate-90" : ""
-                  }`}
-                />
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
+              {authStatus === "authenticated" && (
+                <button
+                  type="button"
+                  onClick={() => setOrdersRefreshToken((value) => value + 1)}
+                  disabled={isLoadingOrders}
+                  className="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-semibold text-gray-600 transition hover:border-orange-200 hover:text-[#F28C28] disabled:opacity-50"
+                >
+                  <RefreshCw size={16} className={isLoadingOrders ? "animate-spin" : ""} />
+                  Refresh
+                </button>
+              )}
+              {orders.length > 3 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllOrders((previous) => !previous)}
+                  className="inline-flex items-center gap-2 text-sm font-semibold text-[#F28C28] transition hover:gap-3"
+                >
+                  {showAllOrders ? "Show less" : "View all history"}
+                  <ChevronRight size={18} className={`transition-transform ${showAllOrders ? "rotate-90" : ""}`} />
+                </button>
+              )}
+            </div>
           </div>
 
           {authStatus === "loading" || isLoadingOrders ? (
@@ -2141,6 +2221,9 @@ export default function StudentDashboard() {
                               : "This order is no longer available for collection."}
                       </p>
                     </div>
+                    <button type="button" onClick={() => void viewOrderDetails(order.id)} className="mt-4 text-sm font-semibold text-[#F28C28] hover:underline">
+                      {detailLoading ? "Loading details..." : "View order details"}
+                    </button>
                   </article>
                 );
               })}
@@ -2153,6 +2236,27 @@ export default function StudentDashboard() {
             </div>
           )}
         </section>
+
+        {detailOrder && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/40 px-4">
+            <div className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xl font-bold text-[#142B4A]">Order details</h2>
+                <button type="button" onClick={() => setDetailOrder(null)} className="text-gray-400"><X size={20} /></button>
+              </div>
+              <p className="mt-2 text-sm text-gray-500">Order PM-{String(detailOrder.order.id)} · {String(detailOrder.order.shop_name)}</p>
+              <div className="mt-5 space-y-3">
+                {detailOrder.documents.map((document) => (
+                  <div key={String(document.id)} className="rounded-xl border border-gray-100 p-4">
+                    <p className="font-semibold text-gray-800">{String(document.file_name)}</p>
+                    <p className="mt-1 text-xs text-gray-500">{String(document.pages)} pages · {String(document.dimensions)} · ₹{String(document.price)}</p>
+                    <p className="mt-2 text-xs text-gray-500">Settings: {String(document.settings_json)}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* FOOTER */}
         <footer className="mt-20 border-t border-gray-200 pt-10">
@@ -2216,6 +2320,21 @@ export default function StudentDashboard() {
                   Email support
                 </a>
               </nav>
+              {user && (
+                <div className="mt-4">
+                  <button type="button" onClick={() => setComplaintOpen((open) => !open)} className="text-sm font-semibold text-[#F28C28] hover:underline">
+                    Report an order problem
+                  </button>
+                  {complaintOpen && (
+                    <div className="mt-3 w-full max-w-sm space-y-2">
+                      <input value={studentComplaint.subject} onChange={(event) => setStudentComplaint({ ...studentComplaint, subject: event.target.value })} placeholder="Complaint subject" className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm" />
+                      <input value={studentComplaint.order_id} onChange={(event) => setStudentComplaint({ ...studentComplaint, order_id: event.target.value })} placeholder="Order ID (optional)" className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm" />
+                      <textarea value={studentComplaint.description} onChange={(event) => setStudentComplaint({ ...studentComplaint, description: event.target.value })} placeholder="Describe the problem" rows={3} className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm" />
+                      <button type="button" onClick={() => void submitStudentComplaint()} className="rounded-lg bg-[#142B4A] px-3 py-2 text-xs font-semibold text-white">Submit complaint</button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div>
