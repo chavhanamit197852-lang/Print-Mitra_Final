@@ -240,7 +240,7 @@ export default function AdminDashboardPage() {
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Update failed.");
-      await loadRecords(nextTab);
+      await loadRecords(nextTab, false);
       await load();
       return true;
     } catch (err) {
@@ -269,7 +269,7 @@ export default function AdminDashboardPage() {
       if (!response.ok) throw new Error(result.error || "Could not create record.");
       setShopForm({ name: "", address: "", image_url: "", owner_name: "", owner_email: "", owner_password: "" });
       setShopFormOpen(false);
-      await loadRecords("shops");
+      await loadRecords("shops", false);
       await load();
     } catch (err) {
       setRecordError(err instanceof Error ? err.message : "Could not create shop.");
@@ -309,7 +309,7 @@ export default function AdminDashboardPage() {
       if (!response.ok) throw new Error(result.error || "Could not assign shopkeeper owner.");
       setOwnerShop(null);
       setOwnerForm({ name: "", email: "", password: "" });
-      await loadRecords("shops");
+      await loadRecords("shops", false);
       await load();
     } catch (err) {
       setRecordError(err instanceof Error ? err.message : "Could not assign shopkeeper owner.");
@@ -323,8 +323,8 @@ export default function AdminDashboardPage() {
     return () => window.clearTimeout(timer);
   }, [load]);
 
-  const loadAnalytics = useCallback(async () => {
-    setAnalyticsLoading(true);
+  const loadAnalytics = useCallback(async (showLoading = true) => {
+    if (showLoading) setAnalyticsLoading(true);
     setAnalyticsError("");
     try {
       const response = await fetch(`/api/admin/analytics?days=${analyticsDays}`, { cache: "no-store" });
@@ -338,7 +338,7 @@ export default function AdminDashboardPage() {
     } catch (err) {
       setAnalyticsError(err instanceof Error ? err.message : "Could not load analytics.");
     } finally {
-      setAnalyticsLoading(false);
+      if (showLoading) setAnalyticsLoading(false);
     }
   }, [analyticsDays, router]);
 
@@ -351,9 +351,9 @@ export default function AdminDashboardPage() {
   useEffect(() => {
     const timer = window.setInterval(() => {
       void load();
-      if (tab === "overview") void loadAnalytics();
+      if (tab === "overview") void loadAnalytics(false);
       else void loadRecords(tab, false);
-    }, 10000);
+    }, 30000);
     return () => window.clearInterval(timer);
   }, [load, loadAnalytics, loadRecords, tab]);
 

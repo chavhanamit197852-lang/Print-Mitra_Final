@@ -29,11 +29,17 @@ export function getDatabase(): Pool {
       connectionLimit: 10,
       namedPlaceholders: true,
     });
-    pool.on("connection", (connection) => {
-      void connection.query("SET time_zone = '+00:00'").catch((error: unknown) => {
-        console.error("Could not set the MySQL session timezone to UTC:", error);
-        connection.destroy();
-      });
+    pool.pool.on("connection", (connection) => {
+      void connection
+        .promise()
+        .query("SET time_zone = '+00:00'")
+        .catch((error: unknown) => {
+          console.error(
+            "Could not set the MySQL session timezone to UTC:",
+            error
+          );
+          connection.destroy();
+        });
     });
   }
 

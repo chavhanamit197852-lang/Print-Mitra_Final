@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import path from "node:path";
 
-const DEFAULT_STORAGE_DIRECTORY = path.join(homedir(), ".printmitra", "uploads");
+export const UPLOAD_DIR =
+  process.env.UPLOAD_DIR ?? path.join(process.cwd(), ".private-uploads");
 const DOCX_MIME_TYPE =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const STORAGE_KEY_PATTERN =
@@ -15,11 +15,7 @@ function getStorageDirectory(): string {
     throw new Error(`Unsupported document storage provider: ${provider}`);
   }
 
-  return path.resolve(/* turbopackIgnore: true */ 
-    process.env.LOCAL_STORAGE_PATH?.trim() ||
-      process.env.PRIVATE_UPLOAD_DIR?.trim() ||
-      DEFAULT_STORAGE_DIRECTORY
-  );
+  return path.resolve(/* turbopackIgnore: true */ UPLOAD_DIR);
 }
 
 function getStorageFilePath(storageKey: string) {

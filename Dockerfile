@@ -15,13 +15,13 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV HOSTNAME=0.0.0.0
-ENV PORT=3001
+ENV PORT=3000
 ENV TZ=Asia/Kolkata
 
 RUN apk add --no-cache tzdata su-exec \
   && ln -snf /usr/share/zoneinfo/Asia/Kolkata /etc/localtime \
-  && mkdir -p /app-data/uploads \
-  && chown -R node:node /app-data/uploads
+  && mkdir -p /app/private-uploads \
+  && chown -R node:node /app/private-uploads
 
 COPY --from=builder --chown=node:node /app/.next/standalone ./
 COPY --from=builder --chown=node:node /app/.next/static ./.next/static
@@ -31,5 +31,5 @@ COPY docker/document-cleanup.cron /etc/crontabs/root
 RUN chmod 600 /etc/crontabs/root
 
 USER node
-EXPOSE 3001
+EXPOSE 3000
 CMD ["node", "server.js"]

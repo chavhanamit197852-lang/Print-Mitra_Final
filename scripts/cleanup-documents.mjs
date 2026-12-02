@@ -1,9 +1,10 @@
 import { createPool } from "mysql2/promise";
 import { randomUUID } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
-import { homedir } from "node:os";
 import path from "node:path";
 
+const UPLOAD_DIR =
+  process.env.UPLOAD_DIR ?? path.join(process.cwd(), ".private-uploads");
 const STORAGE_KEY_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(?:pdf|docx|png|jpg)$/i;
 const BATCH_SIZE = 100;
@@ -78,11 +79,7 @@ function getStorageDirectory() {
     throw new Error(`Unsupported document storage provider: ${provider}`);
   }
 
-  return path.resolve(
-    process.env.LOCAL_STORAGE_PATH ||
-      process.env.PRIVATE_UPLOAD_DIR ||
-      path.join(homedir(), ".printmitra", "uploads")
-  );
+  return path.resolve(UPLOAD_DIR);
 }
 
 async function assertStorageVolumeMounted(directory) {

@@ -341,31 +341,33 @@ export default function ShopkeeperDashboard() {
 
       setShopkeeper(meResult.shopkeeper);
 
-      const shopResponse = await fetch("/api/shopkeeper/shop", { cache: "no-store", signal: controller.signal });
-      const shopResult = await shopResponse.json();
-      if (shopResponse.ok && shopResult.shop) setShopOpen(Boolean(shopResult.shop.is_open));
-
-      const pricingResponse = await fetch("/api/shopkeeper/pricing", { cache: "no-store", signal: controller.signal });
-      const pricingResult = await pricingResponse.json();
-      if (pricingResponse.ok && pricingResult.pricing) {
-        setPricing(pricingResult.pricing);
-      }
-
       const params = new URLSearchParams({ page: String(page) });
       if (statusFilter) params.set("status", statusFilter);
       if (search.trim()) params.set("search", search.trim());
 
-      const ordersResponse = await fetch(`/api/shopkeeper/orders?${params}`, {
-        cache: "no-store",
-        signal: controller.signal,
-      });
+      const [shopResponse, pricingResponse, ordersResponse] = await Promise.all([
+        fetch("/api/shopkeeper/shop", { cache: "no-store", signal: controller.signal }),
+        fetch("/api/shopkeeper/pricing", { cache: "no-store", signal: controller.signal }),
+        fetch(`/api/shopkeeper/orders?${params}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        }),
+      ]);
+      const [shopResult, pricingResult, ordersResult] = await Promise.all([
+        shopResponse.json(),
+        pricingResponse.json(),
+        ordersResponse.json(),
+      ]);
+
+      if (shopResponse.ok && shopResult.shop) setShopOpen(Boolean(shopResult.shop.is_open));
+      if (pricingResponse.ok && pricingResult.pricing) {
+        setPricing(pricingResult.pricing);
+      }
 
       if (ordersResponse.status === 401) {
         router.replace("/shopkeeper/login");
         return;
       }
-
-      const ordersResult = await ordersResponse.json();
 
       if (!ordersResponse.ok || !Array.isArray(ordersResult.orders)) {
         throw new Error(ordersResult.error || "Could not load orders.");
@@ -436,7 +438,7 @@ export default function ShopkeeperDashboard() {
   useEffect(() => {
     const initialLoad = window.setTimeout(() => {
       void loadDashboard(true);
-    }, 0);
+    }, 250);
 
     return () => {
       window.clearTimeout(initialLoad);
