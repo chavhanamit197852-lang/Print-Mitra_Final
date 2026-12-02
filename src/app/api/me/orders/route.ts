@@ -7,6 +7,8 @@ import type { RowDataPacket } from "mysql2";
 type OrderRow = RowDataPacket & {
   id: number | string;
   document: string | null;
+  document_count: number | string;
+  mime_types: string | null;
   shop: string;
   created_at: Date | string;
   pages: number | string;
@@ -15,6 +17,9 @@ type OrderRow = RowDataPacket & {
   amount: number | string;
   status: "Pending" | "Completed" | "Rejected" | "Expired";
   expires_at: Date | string;
+  completed_at: Date | string | null;
+  rejected_at: Date | string | null;
+  rejection_reason: string | null;
 };
 
 export async function GET() {
@@ -35,7 +40,7 @@ export async function GET() {
        SET status = 'Expired'
        WHERE user_id = ?
          AND status = 'Pending'
-         AND expires_at <= NOW()`,
+         AND expires_at <= UTC_TIMESTAMP()`,
       [session.user.id]
     );
 
@@ -45,6 +50,10 @@ export async function GET() {
          GROUP_CONCAT(
            d.file_name ORDER BY d.id SEPARATOR ', '
          ) AS document,
+         COUNT(DISTINCT d.id) AS document_count,
+         GROUP_CONCAT(
+           DISTINCT d.mime_type ORDER BY d.mime_type SEPARATOR ','
+         ) AS mime_types,
          o.shop_name AS shop,
          o.created_at,
          COALESCE(SUM(d.pages), 0) AS pages,
@@ -66,13 +75,16 @@ export async function GET() {
          ) AS copies,
          CASE
            WHEN o.status = 'Pending'
-             AND o.expires_at > NOW()
+             AND o.expires_at > UTC_TIMESTAMP()
            THEN o.otp
            ELSE NULL
          END AS otp,
          o.total_amount AS amount,
          o.status,
-         o.expires_at
+         o.expires_at,
+         o.completed_at,
+         o.rejected_at,
+         o.rejection_reason
        FROM print_orders o
        LEFT JOIN print_documents d
          ON d.order_id = o.id
@@ -84,7 +96,10 @@ export async function GET() {
          o.total_amount,
          o.status,
          o.expires_at,
-         o.otp
+         o.otp,
+         o.completed_at,
+         o.rejected_at,
+         o.rejection_reason
        ORDER BY o.created_at DESC`,
       [session.user.id]
     );

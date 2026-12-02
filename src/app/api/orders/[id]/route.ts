@@ -45,7 +45,7 @@ export async function PATCH(
        WHERE id = ?
          AND shop_id = ?
          AND status = 'Pending'
-         AND expires_at > NOW()`,
+         AND expires_at > UTC_TIMESTAMP()`,
       [shopkeeper.id, reason, id, shopkeeper.shopId]
     );
 

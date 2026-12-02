@@ -1,0 +1,9 @@
+node_modules
+.next
+.private-uploads
+.env*
+.git
+.vercel
+coverage
+*.tsbuildinfo
+next-env.d.ts

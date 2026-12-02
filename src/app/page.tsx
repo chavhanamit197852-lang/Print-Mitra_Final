@@ -1,11 +1,8 @@
-
 "use client";
 
 import Image from "next/image";
-import { signIn, signOut, useSession } from "next-auth/react";
-import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  MoreVertical,
   UploadCloud,
   FileText,
   X,
@@ -20,19 +17,36 @@ import {
   KeyRound,
   Bell,
   RefreshCw,
+  MapPin,
+  ChevronDown,
+  AlertCircle,
+  CircleHelp,
+  Search,
+  Copy,
 } from "lucide-react";
+import { signIn, signOut, useSession } from "next-auth/react";
+import { motion, AnimatePresence } from "framer-motion";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { formatUtcDateTime } from "@/lib/date-format";
 
 type PrintOrder = {
   id: string;
+  rawId: string;
   document: string;
+  documentCount: number;
+  mimeTypes: string;
   shop: string;
-  date: string;
+  createdAt: string;
   pages: number;
   copies: number;
   otp: string;
   amount: number;
   status: "Pending" | "Completed" | "Rejected" | "Expired";
-  expiresAt?: string;
+  expiresAt: string;
+  completedAt: string | null;
+  rejectedAt: string | null;
+  rejectionReason: string | null;
 };
 
 type PrintSettings = {
@@ -76,6 +90,8 @@ type Shop = {
 type ApiOrder = {
   id: number | string;
   document: string | null;
+  document_count: number | string;
+  mime_types: string | null;
   shop: string;
   created_at: string;
   pages?: number | string;
@@ -84,6 +100,9 @@ type ApiOrder = {
   amount: number | string;
   status: PrintOrder["status"];
   expires_at: string;
+  completed_at: string | null;
+  rejected_at: string | null;
+  rejection_reason: string | null;
 };
 
 type UserNotification = {
@@ -108,34 +127,117 @@ const defaultPrintSettings: PrintSettings = {
   binding: "None",
 };
 
+function formatOrderId(id: string | number) {
+  return `PM-${String(id).padStart(3, "0")}`;
+}
+
+function formatFileTypes(mimeTypes: string) {
+  const labels = mimeTypes
+    .split(",")
+    .filter(Boolean)
+    .map((mimeType) => {
+      switch (mimeType.toLowerCase()) {
+        case "application/pdf":
+          return "PDF";
+        case "image/png":
+          return "PNG";
+        case "image/jpeg":
+          return "JPG";
+        case "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+          return "DOCX";
+        default:
+          return mimeType.split("/").pop()?.toUpperCase() || "File";
+      }
+    });
+
+  return Array.from(new Set(labels)).join(", ") || "Files";
+}
+
+function parsePrintSettings(value: unknown): Record<string, unknown> | null {
+  if (typeof value === "string") {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+        ? parsed as Record<string, unknown>
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+const MAX_TOTAL_UPLOAD_BYTES = 100 * 1024 * 1024;
+
+type SupportedFileKind = "pdf" | "docx" | "image";
+
+const getSupportedFileKind = (file: File): SupportedFileKind | null => {
+  const extension = file.name.split(".").pop()?.toLowerCase();
+
+  if (extension === "pdf" || file.type === "application/pdf") {
+    return "pdf";
+  }
+
+  if (
+    extension === "docx" ||
+    file.type ===
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+  ) {
+    return "docx";
+  }
+
+  if (
+    ["jpg", "jpeg", "png"].includes(extension || "") ||
+    ["image/jpeg", "image/png"].includes(file.type)
+  ) {
+    return "image";
+  }
+
+  return null;
+};
+
 const walkthroughSteps = [
   {
     number: "01",
-    title: "Upload your document",
+    title: "Choose your shop",
     description:
-      "Choose a PDF, JPG or PNG from your device. You can upload multiple files at once.",
-    icon: UploadCloud,
+      "Select an active printing shop. You can change your selected shop anytime before placing your order.",
+    icon: Printer,
   },
   {
     number: "02",
-    title: "Choose your shop",
-    description:
-      "Pick a printing shop and select the print settings that work for you.",
-    icon: Printer,
+    title: "Upload your documents",
+    description: (
+      <span className="inline-block text-left">
+        a) Choose a PDF, DOCX, JPG, or PNG from your device.
+        <br />
+        b) Upload one or more documents at once.
+        <br />
+        c) Configure your printing settings.
+      </span>
+    ),
+    icon: UploadCloud,
   },
   {
     number: "03",
     title: "Share your OTP",
     description:
-      "Get your collection OTP and show it to the shop when your prints are ready.",
+      "Get your OTP after placing the order. Show it at the selected shop when collecting your prints.",
     icon: KeyRound,
   },
 ];
 
 export default function StudentDashboard() {
-  
   const fileInputRef = useRef<HTMLInputElement>(null);
   const documentsRef = useRef<UploadedDocument[]>([]);
+
+  // Highlight state for the guided workflow sections
+  const [highlightShop, setHighlightShop] = useState(false);
+  const [highlightUpload, setHighlightUpload] = useState(false);
+  const [highlightOrders, setHighlightOrders] = useState(false);
 
   const { data: session, status: authStatus } = useSession();
 
@@ -149,34 +251,72 @@ export default function StudentDashboard() {
   const [documents, setDocuments] = useState<UploadedDocument[]>([]);
   const [shops, setShops] = useState<Shop[]>([]);
   const [isLoadingShops, setIsLoadingShops] = useState(false);
+
   const [orders, setOrders] = useState<PrintOrder[]>([]);
+  const [ordersSearch, setOrdersSearch] = useState("");
+  const [ordersFilter, setOrdersFilter] = useState<"all" | "active" | "completed" | "rejected">("all");
+  const [copiedOtpOrderId, setCopiedOtpOrderId] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [showAllOrders, setShowAllOrders] = useState(false);
   const [error, setError] = useState("");
+
   const [walkthroughStep, setWalkthroughStep] = useState(0);
-  const [walkthroughOpen, setWalkthroughOpen] = useState(true);
-  const [walkthroughReady, setWalkthroughReady] = useState(false);
-  const [expandedDocumentIndex, setExpandedDocumentIndex] = useState<number | null>(0);
+  const [walkthroughMode, setWalkthroughMode] = useState<
+    "auto" | "manual" | "dismissed"
+  >("auto");
+  const walkthroughOpen =
+    walkthroughMode === "manual" ||
+    (walkthroughMode === "auto" && authStatus === "unauthenticated");
+
+  const [expandedDocumentIndex, setExpandedDocumentIndex] =
+    useState<number | null>(0);
+
+  const [applySettingsConfirmed, setApplySettingsConfirmed] =
+    useState(false);
+
   const [ordersRefreshToken, setOrdersRefreshToken] = useState(0);
+
   const [checkoutStage, setCheckoutStage] = useState<
-    "editing" | "summary" | "shop" | "otp" | "dashboard"
+    "editing" | "summary" | "otp" | "dashboard"
   >("editing");
+
   const [selectedShop, setSelectedShop] = useState("");
+  const [showShopMenu, setShowShopMenu] = useState(false);
+  const [shopMenuOpen, setShopMenuOpen] = useState(false);
+
   const [createdOtp, setCreatedOtp] = useState("");
   const [createdOrderId, setCreatedOrderId] = useState("");
   const [isSavingOrder, setIsSavingOrder] = useState(false);
+
   const [isLoadingOrders, setIsLoadingOrders] = useState(false);
   const [showLoginPrompt, setShowLoginPrompt] = useState(false);
   const [previewZoom, setPreviewZoom] = useState(1);
+
   const [notifications, setNotifications] = useState<UserNotification[]>([]);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+
   const [complaintOpen, setComplaintOpen] = useState(false);
-  const [studentComplaint, setStudentComplaint] = useState({ subject: "", description: "", order_id: "" });
-  const [detailOrder, setDetailOrder] = useState<{ order: Record<string, unknown>; documents: Array<Record<string, unknown>> } | null>(null);
+  const [studentComplaint, setStudentComplaint] = useState({
+    subject: "",
+    description: "",
+    order_id: "",
+  });
+
+  const [detailOrder, setDetailOrder] = useState<{
+    order: Record<string, unknown>;
+    documents: Array<Record<string, unknown>>;
+  } | null>(null);
+
   const [detailLoading, setDetailLoading] = useState(false);
 
-  // Scroll reveal animation
+  const selectedShopData = shops.find(
+    (shop) => shop.name === selectedShop
+  );
+
+  const availableShops = shops.filter((shop) => shop.isOpen);
+
+  // Scroll reveal animation.
   useEffect(() => {
     const elements = document.querySelectorAll(".reveal");
 
@@ -232,16 +372,22 @@ export default function StudentDashboard() {
         const mappedOrders: PrintOrder[] = (
           result as ApiOrder[]
         ).map((order) => ({
-          id: `PM-${order.id}`,
+          id: formatOrderId(order.id),
+          rawId: String(order.id),
           document: order.document || "Print order",
+          documentCount: Number(order.document_count || 0),
+          mimeTypes: order.mime_types || "",
           shop: order.shop,
-          date: new Date(order.created_at).toLocaleString(),
+          createdAt: order.created_at,
           pages: Number(order.pages || 0),
           copies: Number(order.copies || 0),
           otp: order.otp || "",
           amount: Number(order.amount || 0),
           status: order.status,
           expiresAt: order.expires_at,
+          completedAt: order.completed_at,
+          rejectedAt: order.rejected_at,
+          rejectionReason: order.rejection_reason,
         }));
 
         setOrders(mappedOrders);
@@ -275,10 +421,24 @@ export default function StudentDashboard() {
     }
 
     try {
-      const response = await fetch("/api/me/notifications", { cache: "no-store" });
+      const response = await fetch("/api/me/notifications", {
+        cache: "no-store",
+      });
+
       const result = await response.json();
-      if (!response.ok) throw new Error(result?.error || "Could not load notifications.");
-      setNotifications(Array.isArray(result.notifications) ? result.notifications : []);
+
+      if (!response.ok) {
+        throw new Error(
+          result?.error || "Could not load notifications."
+        );
+      }
+
+      setNotifications(
+        Array.isArray(result.notifications)
+          ? result.notifications
+          : []
+      );
+
       setUnreadNotifications(Number(result.unreadCount || 0));
     } catch (requestError) {
       setError(
@@ -291,8 +451,17 @@ export default function StudentDashboard() {
 
   useEffect(() => {
     if (authStatus !== "authenticated") return;
-    const timer = window.setTimeout(() => void loadNotifications(), 0);
-    const interval = window.setInterval(() => void loadNotifications(), 30_000);
+
+    const timer = window.setTimeout(
+      () => void loadNotifications(),
+      0
+    );
+
+    const interval = window.setInterval(
+      () => void loadNotifications(),
+      30_000
+    );
+
     return () => {
       window.clearTimeout(timer);
       window.clearInterval(interval);
@@ -306,14 +475,22 @@ export default function StudentDashboard() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id }),
       });
-      if (!response.ok) throw new Error("Could not update notification.");
+
+      if (!response.ok) {
+        throw new Error("Could not update notification.");
+      }
+
       setNotifications((current) =>
         current.map((notification) =>
           String(notification.id) === String(id)
-            ? { ...notification, read_at: new Date().toISOString() }
+            ? {
+                ...notification,
+                read_at: new Date().toISOString(),
+              }
             : notification
         )
       );
+
       setUnreadNotifications((count) => Math.max(0, count - 1));
     } catch (requestError) {
       setError(
@@ -331,13 +508,18 @@ export default function StudentDashboard() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ all: true }),
       });
-      if (!response.ok) throw new Error("Could not update notifications.");
+
+      if (!response.ok) {
+        throw new Error("Could not update notifications.");
+      }
+
       setNotifications((current) =>
         current.map((notification) => ({
           ...notification,
           read_at: notification.read_at || new Date().toISOString(),
         }))
       );
+
       setUnreadNotifications(0);
     } catch (requestError) {
       setError(
@@ -359,30 +541,73 @@ export default function StudentDashboard() {
           order_id: studentComplaint.order_id || undefined,
         }),
       });
+
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Could not submit complaint.");
-      setStudentComplaint({ subject: "", description: "", order_id: "" });
+
+      if (!response.ok) {
+        throw new Error(
+          result.error || "Could not submit complaint."
+        );
+      }
+
+      setStudentComplaint({
+        subject: "",
+        description: "",
+        order_id: "",
+      });
+
       setComplaintOpen(false);
       setError("Your complaint was sent to PrintMitra support.");
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Could not submit complaint.");
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not submit complaint."
+      );
     }
   };
 
   const viewOrderDetails = async (orderId: string) => {
     setDetailLoading(true);
+
     try {
-      const response = await fetch(`/api/me/orders/${orderId.replace("PM-", "")}`, { cache: "no-store" });
+      const response = await fetch(
+        `/api/me/orders/${orderId}`,
+        { cache: "no-store" }
+      );
+
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Could not load order details.");
+
+      if (!response.ok) {
+        throw new Error(
+          result.error || "Could not load order details."
+        );
+      }
+
       setDetailOrder(result);
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Could not load order details.");
+      const message = requestError instanceof Error
+        ? requestError.message
+        : "Could not load order details.";
+      setError(message);
     } finally {
       setDetailLoading(false);
     }
   };
 
+  const copyOrderOtp = async (order: PrintOrder) => {
+    try {
+      await navigator.clipboard.writeText(order.otp);
+      setCopiedOtpOrderId(order.rawId);
+      window.setTimeout(() => {
+        setCopiedOtpOrderId((current) => current === order.rawId ? null : current);
+      }, 1800);
+    } catch {
+      setError("Could not copy the OTP. Please copy it manually.");
+    }
+  };
+
+  // Load active printing shops.
   useEffect(() => {
     let cancelled = false;
 
@@ -390,12 +615,16 @@ export default function StudentDashboard() {
       setIsLoadingShops(true);
 
       try {
-        const response = await fetch("/api/shops", { cache: "no-store" });
+        const response = await fetch("/api/shops", {
+          cache: "no-store",
+        });
+
         const result = await response.json();
 
         if (!response.ok || !result?.data?.shops) {
           throw new Error(
-            result?.error?.message || "Could not load printing shops."
+            result?.error?.message ||
+              "Could not load printing shops."
           );
         }
 
@@ -411,7 +640,9 @@ export default function StudentDashboard() {
           );
         }
       } finally {
-        if (!cancelled) setIsLoadingShops(false);
+        if (!cancelled) {
+          setIsLoadingShops(false);
+        }
       }
     };
 
@@ -434,15 +665,6 @@ export default function StudentDashboard() {
     };
   }, []);
 
-  // Walkthrough entrance animation
-  useEffect(() => {
-    const frame = window.requestAnimationFrame(() => {
-      setWalkthroughReady(true);
-    });
-
-    return () => window.cancelAnimationFrame(frame);
-  }, []);
-
   const handleGoogleLogin = async () => {
     setError("");
 
@@ -451,7 +673,9 @@ export default function StudentDashboard() {
         redirectTo: "/",
       });
     } catch {
-      setError("Google sign-in could not be started. Please try again.");
+      setError(
+        "Google sign-in could not be started. Please try again."
+      );
     }
   };
 
@@ -475,8 +699,12 @@ export default function StudentDashboard() {
   };
 
   // Inspect uploaded files.
-  const inspectFile = async (file: File): Promise<UploadedDocument> => {
-    if (file.type === "application/pdf") {
+  const inspectFile = async (
+    file: File
+  ): Promise<UploadedDocument> => {
+    const fileKind = getSupportedFileKind(file);
+
+    if (fileKind === "pdf") {
       const contents = await file.arrayBuffer();
       const text = new TextDecoder("latin1").decode(contents);
 
@@ -505,12 +733,25 @@ export default function StudentDashboard() {
       };
     }
 
+    if (fileKind === "docx") {
+      return {
+        file,
+        pages: 1,
+        dimensions: "Word document",
+        settings: { ...defaultPrintSettings },
+        storageId: "",
+        previewUrl: URL.createObjectURL(file),
+      };
+    }
+
     const dimensions = await new Promise<string>((resolve) => {
       const image = new window.Image();
       const objectUrl = URL.createObjectURL(file);
 
       image.onload = () => {
-        resolve(`${image.naturalWidth} × ${image.naturalHeight} px`);
+        resolve(
+          `${image.naturalWidth} × ${image.naturalHeight} px`
+        );
         URL.revokeObjectURL(objectUrl);
       };
 
@@ -532,80 +773,126 @@ export default function StudentDashboard() {
     };
   };
 
-  // File validation and selection.
+  // Validate and upload selected files.
   const handleFiles = async (selectedFiles: FileList | File[]) => {
     setError("");
 
-    const validFiles: File[] = [];
+    const incomingFiles = Array.from(selectedFiles);
     const invalidFiles: string[] = [];
+    const validFiles: File[] = [];
 
-    Array.from(selectedFiles).forEach((file) => {
-      if (
-        !["application/pdf", "image/jpeg", "image/png"].includes(
-          file.type
-        )
-      ) {
-        invalidFiles.push(`${file.name}: Unsupported file format`);
-      } else if (file.size > 15 * 1024 * 1024) {
-        invalidFiles.push(`${file.name}: File exceeds 15 MB`);
+    incomingFiles.forEach((file) => {
+      if (!getSupportedFileKind(file)) {
+        invalidFiles.push(
+          `${file.name}: Unsupported format. Use PDF, DOCX, JPG or PNG.`
+        );
       } else {
         validFiles.push(file);
       }
     });
 
-    if (invalidFiles.length > 0) {
-      setError(invalidFiles.join(". "));
+    const existingBytes = documents.reduce(
+      (total, document) => total + document.file.size,
+      0
+    );
+
+    const incomingBytes = validFiles.reduce(
+      (total, file) => total + file.size,
+      0
+    );
+
+    if (existingBytes + incomingBytes > MAX_TOTAL_UPLOAD_BYTES) {
+      const remainingBytes = Math.max(
+        0,
+        MAX_TOTAL_UPLOAD_BYTES - existingBytes
+      );
+
+      const remainingMb = (
+        remainingBytes /
+        (1024 * 1024)
+      ).toFixed(2);
+
+      invalidFiles.push(
+        `The total document limit is 100 MB. You can add up to ${remainingMb} MB more. Remove a document or choose smaller files.`
+      );
+
+      validFiles.length = 0;
     }
 
-    if (validFiles.length > 0) {
-      try {
-        const inspectedFiles = await Promise.all(
-          validFiles.map(inspectFile)
-        );
-        const formData = new FormData();
-        validFiles.forEach((file) => formData.append("files", file));
+    if (invalidFiles.length > 0) {
+      setError(invalidFiles.join(" "));
+    }
 
-        const uploadResponse = await fetch("/api/documents/upload", {
+    if (validFiles.length === 0) return;
+
+    try {
+      const inspectedFiles = await Promise.all(
+        validFiles.map(inspectFile)
+      );
+
+      const formData = new FormData();
+
+      validFiles.forEach((file) => {
+        formData.append("files", file);
+      });
+
+      const uploadResponse = await fetch(
+        "/api/documents/upload",
+        {
           method: "POST",
           body: formData,
-        });
-        const uploadResult = await uploadResponse.json();
-
-        if (!uploadResponse.ok || !uploadResult?.data?.documents) {
-          throw new Error(
-            uploadResult?.error?.message || "Could not upload documents."
-          );
         }
+      );
 
-        const uploadedMetadata = uploadResult.data.documents as Array<{
-          id: string;
-        }>;
+      const uploadResult = await uploadResponse.json();
 
-        setDocuments((previous) => {
-          const next = [
-            ...previous,
-            ...inspectedFiles.map((document, index) => ({
-              ...document,
-              storageId: uploadedMetadata[index]?.id || "",
-            })),
-          ];
-
-          setExpandedDocumentIndex(
-            next.length > 0 ? next.length - 1 : null
-          );
-
-          return next;
-        });
-      } catch {
-        setError("Could not inspect one or more selected files.");
+      if (
+        !uploadResponse.ok ||
+        !uploadResult?.data?.documents
+      ) {
+        throw new Error(
+          uploadResult?.error?.message ||
+            uploadResult?.error ||
+            "Could not upload documents."
+        );
       }
+
+      const uploadedMetadata = uploadResult.data.documents as Array<{
+        id: string;
+      }>;
+
+      setDocuments((previous) => {
+        const next = [
+          ...previous,
+          ...inspectedFiles.map((document, index) => ({
+            ...document,
+            storageId: uploadedMetadata[index]?.id || "",
+          })),
+        ];
+
+        setExpandedDocumentIndex(
+          next.length > 0 ? next.length - 1 : null
+        );
+
+        return next;
+      });
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Could not inspect or upload one or more selected files."
+      );
     }
   };
 
   const removeFile = (index: number) => {
     setDocuments((previous) => {
       const removed = previous[index];
-      if (removed) URL.revokeObjectURL(removed.previewUrl);
+
+      if (removed) {
+        URL.revokeObjectURL(removed.previewUrl);
+      }
+
       return previous.filter((_, i) => i !== index);
     });
 
@@ -615,12 +902,14 @@ export default function StudentDashboard() {
     });
   };
 
-  const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
+  const handleDrop = (
+    event: React.DragEvent<HTMLDivElement>
+  ) => {
     event.preventDefault();
     setDragging(false);
 
     if (authStatus !== "authenticated") {
-      void handleGoogleLogin();
+      setShowLoginPrompt(true);
       return;
     }
 
@@ -639,88 +928,172 @@ export default function StudentDashboard() {
   ) => {
     setDocuments((previous) =>
       previous.map((item, documentIndex) => {
-        if (documentIndex === index) {
-          return {
-            ...item,
-            settings: { ...item.settings, ...settings },
-          };
-        }
+        if (documentIndex !== index) return item;
 
-        return item;
+        return {
+          ...item,
+          settings: {
+            ...item.settings,
+            ...settings,
+          },
+        };
       })
     );
   };
 
-  const applySettingsToAll = (index: number) => {
-    const source = documents[index];
-    if (!source) return;
-    setDocuments((previous) =>
-      previous.map((item) => ({
-        ...item,
-        settings: { ...source.settings },
-      }))
-    );
-  };
+  
+const applySettingsToAll = (index: number) => {
+  const source = documents[index];
 
-  const getSelectedPageCount = (settings: PrintSettings, totalPages: number) => {
-    if (settings.pageRange === "All pages") return totalPages;
+  if (!source || documents.length < 2) return;
+
+  // Validate the source document's custom page range.
+  if (
+    source.settings.pageRange === "Custom pages" &&
+    getSelectedPageCount(source.settings, source.pages) === 0
+  ) {
+    setError(
+      `Invalid page range for "${source.file.name}". Please correct it before applying settings.`
+    );
+    setApplySettingsConfirmed(false);
+    return;
+  }
+
+  // Check whether the source page range exists in every document.
+  if (source.settings.pageRange === "Custom pages") {
+    const incompatibleDocument = documents.find(
+      (item) =>
+        item !== source &&
+        getSelectedPageCount(source.settings, item.pages) === 0
+    );
+
+    if (incompatibleDocument) {
+      setError(
+        `Cannot apply page range "${source.settings.customPageRange}" to "${incompatibleDocument.file.name}". It has only ${incompatibleDocument.pages} pages. Please change the page range or configure this document separately.`
+      );
+      setApplySettingsConfirmed(false);
+      return;
+    }
+  }
+
+  // Apply settings to every document.
+  setDocuments((previous) =>
+    previous.map((item) => ({
+      ...item,
+      settings: { ...source.settings },
+    }))
+  );
+
+  setError("");
+  setApplySettingsConfirmed(true);
+};
+
+
+  const getSelectedPageCount = (
+    settings: PrintSettings,
+    totalPages: number
+  ) => {
+    if (settings.pageRange === "All pages") {
+      return totalPages;
+    }
+
     const selected = new Set<number>();
+
     for (const part of settings.customPageRange.split(",")) {
       const segment = part.trim();
       const range = segment.match(/^(\d+)\s*-\s*(\d+)$/);
       const single = segment.match(/^(\d+)$/);
+
       if (range) {
         const start = Number(range[1]);
         const end = Number(range[2]);
-        if (start < 1 || end < start || end > totalPages) return 0;
-        for (let page = start; page <= end; page += 1) selected.add(page);
+
+        if (
+          start < 1 ||
+          end < start ||
+          end > totalPages
+        ) {
+          return 0;
+        }
+
+        for (
+          let page = start;
+          page <= end;
+          page += 1
+        ) {
+          selected.add(page);
+        }
       } else if (single) {
         const page = Number(single[1]);
-        if (page < 1 || page > totalPages) return 0;
+
+        if (page < 1 || page > totalPages) {
+          return 0;
+        }
+
         selected.add(page);
       } else {
         return 0;
       }
     }
+
     return selected.size;
   };
 
-  // Client-side price estimate.
+  // Calculate each document's estimated price.
   const getDocumentPrice = (item: UploadedDocument) => {
     const settings = item.settings;
+
     const selectedShopData = shops.find(
       (shop) => shop.name === selectedShop
     );
+
     const prices = selectedShopData?.prices;
+
     const baseRate =
       settings.color === "Colour"
         ? prices?.colour ?? 8
         : prices?.blackWhite ?? 3;
+
     const sideMultiplier =
       settings.sides === "Double-sided"
         ? prices?.doubleSidedMultiplier ?? 0.8
         : 1;
+
     const qualityFee =
-      settings.quality === "Premium" ? prices?.premiumFee ?? 5 : 0;
+      settings.quality === "Premium"
+        ? prices?.premiumFee ?? 5
+        : 0;
+
     const bindingFee =
       settings.binding === "None"
         ? 0
         : settings.binding === "Spiral"
           ? prices?.spiralBindingFee ?? 35
           : prices?.staplingFee ?? 20;
-    const paperMultiplier =
-      settings.paperSize === "A3" ? prices?.a3Multiplier ?? 1.5 : 1;
 
-    const selectedPages = getSelectedPageCount(settings, item.pages);
-    return Math.round(
-      (selectedPages *
-        settings.copies *
-        baseRate *
-        sideMultiplier *
-        paperMultiplier +
-        qualityFee +
-        bindingFee) * 100
-    ) / 100;
+    const paperMultiplier =
+      settings.paperSize === "A3"
+        ? prices?.a3Multiplier ?? 1.5
+        : 1;
+
+    const selectedPages = getSelectedPageCount(
+      settings,
+      item.pages
+    );
+
+    return (
+      Math.round(
+        (
+          selectedPages *
+            settings.copies *
+            baseRate *
+            sideMultiplier *
+            paperMultiplier +
+          qualityFee +
+          bindingFee
+        ) * 100
+      ) / 100
+    );
   };
 
   const totalAmount = documents.reduce(
@@ -731,20 +1104,33 @@ export default function StudentDashboard() {
   // Save order. The server generates and returns the OTP.
   const saveOrderAndLoadDashboard = async () => {
     if (authStatus !== "authenticated" || !user) {
-      setError("Please sign in with Google before placing an order.");
+      setError(
+        "Please sign in with Google before placing an order."
+      );
       return;
     }
 
-    if (!documents.length || !selectedShop) {
-      setError("Please add documents and select a printing shop.");
+    if (!documents.length) {
+      setError("Please upload at least one document.");
+      return;
+    }
+
+    if (!selectedShop) {
+      setError("Please select a printing shop.");
+      setShopMenuOpen(true);
+      setCheckoutStage("editing");
       return;
     }
 
     const hasInvalidRange = documents.some(
-      (item) => getSelectedPageCount(item.settings, item.pages) === 0
+      (item) =>
+        getSelectedPageCount(item.settings, item.pages) === 0
     );
+
     if (hasInvalidRange) {
-      setError("Please enter a valid custom page range for every document.");
+      setError(
+        "Please enter a valid custom page range for every document."
+      );
       return;
     }
 
@@ -752,6 +1138,15 @@ export default function StudentDashboard() {
     setError("");
 
     try {
+      // DEBUG: Check how many documents are being sent
+console.log("Selected documents count:", documents.length);
+
+console.log(
+  "Selected document names:",
+  documents.map((item) => item.file.name)
+);
+
+console.log("Maximum allowed:", 10);
       const response = await fetch("/api/orders", {
         method: "POST",
         headers: {
@@ -781,7 +1176,7 @@ export default function StudentDashboard() {
         );
       }
 
-      if (!result.otp || !result.orderId) {
+      if (!result.otp || !result.orderId || !result.expiresAt) {
         throw new Error(
           "The order was created, but its confirmation details were missing. Refresh your order history."
         );
@@ -794,12 +1189,15 @@ export default function StudentDashboard() {
       setCreatedOrderId(`PM-${orderId}`);
 
       const newOrder: PrintOrder = {
-        id: `PM-${orderId}`,
+        id: formatOrderId(orderId),
+        rawId: String(orderId),
         document: documents
           .map((item) => item.file.name)
           .join(", "),
+        documentCount: documents.length,
+        mimeTypes: documents.map((item) => item.file.type).join(","),
         shop: selectedShop,
-        date: new Date().toLocaleString(),
+        createdAt: new Date().toISOString(),
         pages: documents.reduce(
           (total, item) => total + item.pages,
           0
@@ -811,12 +1209,31 @@ export default function StudentDashboard() {
         otp: serverOtp,
         amount: Number(result.totalAmount),
         status: "Pending",
-        expiresAt: result.expiresAt || undefined,
+        expiresAt: String(result.expiresAt),
+        completedAt: null,
+        rejectedAt: null,
+        rejectionReason: null,
       };
 
       setOrders((previous) => [newOrder, ...previous]);
-      setShowAllOrders(true);
-      setCheckoutStage("otp");
+setShowAllOrders(true);
+
+// Clear the local document draft after successful order creation.
+documents.forEach((item) => {
+  URL.revokeObjectURL(item.previewUrl);
+});
+
+setDocuments([]);
+setExpandedDocumentIndex(null);
+setApplySettingsConfirmed(false);
+setPreviewZoom(1);
+
+if (fileInputRef.current) {
+  fileInputRef.current.value = "";
+}
+
+setError("");
+setCheckoutStage("otp");
     } catch (requestError) {
       setError(
         requestError instanceof Error
@@ -828,11 +1245,30 @@ export default function StudentDashboard() {
     }
   };
 
-  const ordersToShow = showAllOrders
-    ? orders
-    : orders.slice(0, 3);
+  const searchTerm = ordersSearch.trim().toLowerCase();
+  const filteredOrders = orders
+    .filter((order) => {
+      if (ordersFilter === "active" && order.status !== "Pending") return false;
+      if (ordersFilter === "completed" && order.status !== "Completed") return false;
+      if (ordersFilter === "rejected" && order.status !== "Rejected") return false;
+      if (!searchTerm) return true;
+      return order.id.toLowerCase().includes(searchTerm) ||
+        (searchTerm.replace(/\D/g, "").length > 0 &&
+          order.rawId.includes(searchTerm.replace(/\D/g, ""))) ||
+        order.document.toLowerCase().includes(searchTerm);
+    })
+    .sort((left, right) => {
+      const activeDifference = Number(right.status === "Pending") - Number(left.status === "Pending");
+      if (activeDifference !== 0) return activeDifference;
+      return new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime();
+    });
 
-  const currentWalkthroughStep = walkthroughSteps[walkthroughStep];
+  const ordersToShow = showAllOrders
+    ? filteredOrders
+    : filteredOrders.slice(0, 3);
+
+  const currentWalkthroughStep =
+    walkthroughSteps[walkthroughStep];
 
   const isLastWalkthroughStep =
     walkthroughStep === walkthroughSteps.length - 1;
@@ -841,6 +1277,24 @@ export default function StudentDashboard() {
     document.getElementById("upload")?.scrollIntoView({
       behavior: "smooth",
       block: "start",
+    });
+  };
+
+  const openWalkthrough = () => {
+    setWalkthroughStep(0);
+    setWalkthroughMode("manual");
+  };
+
+  const closeWalkthrough = () => {
+    setWalkthroughMode("dismissed");
+  };
+
+  const startPrintingFromWalkthrough = () => {
+    closeWalkthrough();
+    setShowShopMenu(true);
+    document.getElementById("shop-section")?.scrollIntoView({
+      behavior: "smooth",
+      block: "center",
     });
   };
 
@@ -855,8 +1309,72 @@ export default function StudentDashboard() {
     }, 100);
   };
 
+  const openSummary = () => {
+    setError("");
+
+    if (!documents.length) {
+      setError("Please upload at least one document first.");
+      return;
+    }
+
+    if (!selectedShop) {
+      setError("Please select a printing shop before reviewing.");
+      setShopMenuOpen(true);
+      return;
+    }
+
+    const hasInvalidRange = documents.some(
+      (item) =>
+        getSelectedPageCount(item.settings, item.pages) === 0
+    );
+
+    if (hasInvalidRange) {
+      setError(
+        "Please enter a valid custom page range for every document."
+      );
+      return;
+    }
+
+    setCheckoutStage("summary");
+  };
+
   return (
     <main className="min-h-screen overflow-x-hidden bg-[#EEF4F1] text-[#142B4A]">
+
+      {/* GLOBAL ERROR NOTIFICATION */}
+{error && (
+  <div className="pointer-events-none fixed inset-x-0 top-0 z-[100] px-3 pt-3 sm:px-6 sm:pt-5">
+    <div
+      role="alert"
+      aria-live="assertive"
+      className="pointer-events-auto mx-auto flex w-full max-w-3xl items-start gap-3 rounded-xl border border-red-200 bg-white p-4 shadow-2xl shadow-red-900/10"
+    >
+      <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-red-50 text-red-600">
+        <AlertCircle size={20} />
+      </div>
+
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-bold text-red-700">
+          Please check this
+        </p>
+
+        <p className="mt-1 break-words text-sm leading-6 text-gray-700">
+          {error}
+        </p>
+      </div>
+
+      <button
+        type="button"
+        onClick={() => setError("")}
+        aria-label="Dismiss notification"
+        className="shrink-0 rounded-lg p-2 text-gray-400 transition hover:bg-red-50 hover:text-red-600"
+      >
+        <X size={19} />
+      </button>
+    </div>
+  </div>
+)}
+
       <style jsx global>{`
         .reveal {
           opacity: 0;
@@ -890,135 +1408,160 @@ export default function StudentDashboard() {
             transform: none;
             transition: none;
           }
-
-          .walkthrough-backdrop,
-          .walkthrough-card {
-            opacity: 1 !important;
-            transform: none !important;
-            transition: none !important;
-          }
         }
       `}</style>
 
       {/* WALKTHROUGH */}
-      {authStatus === "unauthenticated" &&
-        walkthroughOpen &&
-        currentWalkthroughStep && (
-        <div
-          className={`fixed inset-0 z-[60] flex items-center justify-center px-4 py-6 transition-opacity duration-500 ease-out sm:px-6 ${
-            walkthroughReady ? "opacity-100" : "opacity-0"
-          }`}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="walkthrough-title"
-        >
-          <div className="walkthrough-backdrop pointer-events-none absolute inset-0 bg-[#142B4A]/45" />
+      <AnimatePresence>
+        {walkthroughOpen &&
+          currentWalkthroughStep && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.3 }}
+              className="fixed inset-0 z-[60] flex items-center justify-center px-4 py-6 sm:px-6"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="walkthrough-title"
+            >
+              <motion.div
+                className="pointer-events-none absolute inset-0 bg-[#142B4A]/45 backdrop-blur-sm"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+              />
 
-          <div
-            className={`walkthrough-card relative w-full max-w-lg overflow-hidden rounded-3xl bg-white shadow-2xl transition-all duration-500 ease-out ${
-              walkthroughReady
-                ? "translate-y-0 scale-100 opacity-100"
-                : "translate-y-5 scale-[0.97] opacity-0"
-            }`}
-          >
-            <div className="bg-[#142B4A] px-5 py-5 text-white sm:px-8 sm:py-7">
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-[0.2em] text-orange-300">
-                    Quick walkthrough
-                  </p>
-                  <h2 className="mt-2 text-2xl font-bold sm:text-3xl">
-                    Print in 3 simple steps
-                  </h2>
-                </div>
-
-                <button
-                  type="button"
-                  aria-label="Skip walkthrough"
-                  onClick={() => setWalkthroughOpen(false)}
-                  className="rounded-full p-2 text-white/70 transition hover:bg-white/10 hover:text-white"
-                >
-                  <X size={20} />
-                </button>
-              </div>
-
-              <div
-                className="mt-6 flex gap-2"
-                aria-label="Walkthrough progress"
+              <motion.div
+                initial={{
+                  opacity: 0,
+                  y: 60,
+                  scale: 0.92,
+                }}
+                animate={{
+                  opacity: 1,
+                  y: 0,
+                  scale: 1,
+                }}
+                exit={{
+                  opacity: 0,
+                  y: 20,
+                  scale: 0.98,
+                }}
+                transition={{
+                  duration: 0.7,
+                  ease: [0.22, 1, 0.36, 1],
+                }}
+                className="relative w-full max-w-lg overflow-hidden rounded-3xl bg-white shadow-2xl"
               >
-                {walkthroughSteps.map((step, index) => (
-                  <span
-                    key={step.number}
-                    className={`h-1.5 flex-1 rounded-full ${
-                      index <= walkthroughStep
-                        ? "bg-[#F28C28]"
-                        : "bg-white/20"
-                    }`}
-                  />
-                ))}
-              </div>
-            </div>
+                <div className="bg-[#142B4A] px-5 py-5 text-white sm:px-8 sm:py-7">
+                  <div className="flex items-start justify-between gap-4">
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-[0.2em] text-orange-300">
+                        Quick walkthrough
+                      </p>
 
-            <div className="px-5 py-7 sm:px-8 sm:py-9">
-              <div className="flex flex-col items-center text-center">
-                <div className="flex h-20 w-20 items-center justify-center rounded-3xl bg-orange-50 text-[#F28C28]">
-                  <currentWalkthroughStep.icon
-                    size={38}
-                    strokeWidth={1.8}
-                  />
+                      <h2 className="mt-2 text-2xl font-bold sm:text-3xl">
+                        Print in 3 simple steps
+                      </h2>
+                    </div>
+
+                    <button
+                      type="button"
+                      aria-label="Skip walkthrough"
+                      onClick={closeWalkthrough}
+                      className="rounded-full p-2 text-white/70 transition hover:bg-white/10 hover:text-white"
+                    >
+                      <X size={20} />
+                    </button>
+                  </div>
+
+                  <div
+                    className="mt-6 flex gap-2"
+                    aria-label="Walkthrough progress"
+                  >
+                    {walkthroughSteps.map((step, index) => (
+                      <span
+                        key={step.number}
+                        className={`h-1.5 flex-1 rounded-full ${
+                          index <= walkthroughStep
+                            ? "bg-[#F28C28]"
+                            : "bg-white/20"
+                        }`}
+                      />
+                    ))}
+                  </div>
                 </div>
 
-                <span className="mt-5 text-sm font-bold text-[#F28C28]">
-                  Step {currentWalkthroughStep.number}
-                </span>
+                <div className="px-5 py-7 sm:px-8 sm:py-9">
+                  <motion.div
+                    key={currentWalkthroughStep.number}
+                    initial={{ opacity: 0, x: 30 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    transition={{ duration: 0.4 }}
+                    className="flex flex-col items-center text-center"
+                  >
+                    <div className="flex h-20 w-20 items-center justify-center rounded-3xl bg-orange-50 text-[#F28C28]">
+                      <currentWalkthroughStep.icon
+                        size={38}
+                        strokeWidth={1.8}
+                      />
+                    </div>
 
-                <h3
-                  id="walkthrough-title"
-                  className="mt-2 text-2xl font-bold"
-                >
-                  {currentWalkthroughStep.title}
-                </h3>
+                    <span className="mt-5 text-sm font-bold text-[#F28C28]">
+                      Step {currentWalkthroughStep.number}
+                    </span>
 
-                <p className="mt-3 max-w-md text-sm leading-6 text-gray-500 sm:text-base">
-                  {currentWalkthroughStep.description}
-                </p>
-              </div>
+                    <h3
+                      id="walkthrough-title"
+                      className="mt-2 text-2xl font-bold"
+                    >
+                      {currentWalkthroughStep.title}
+                    </h3>
 
-              <div className="mt-8 flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <button
-                  type="button"
-                  onClick={() =>
-                    walkthroughStep === 0
-                      ? setWalkthroughOpen(false)
-                      : setWalkthroughStep((step) => step - 1)
-                  }
-                  className="rounded-xl px-4 py-3 text-sm font-semibold text-gray-500 transition hover:bg-gray-50 hover:text-[#142B4A]"
-                >
-                  {walkthroughStep === 0 ? "Skip" : "Back"}
-                </button>
+                    <p className="mt-3 max-w-md text-sm leading-6 text-gray-500 sm:text-base">
+                      {currentWalkthroughStep.description}
+                    </p>
+                  </motion.div>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    isLastWalkthroughStep
-                      ? setWalkthroughOpen(false)
-                      : setWalkthroughStep((step) => step + 1)
-                  }
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#F28C28] px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-orange-100 transition hover:bg-orange-600"
-                >
-                  {isLastWalkthroughStep
-                    ? "Start printing"
-                    : "Next step"}
-                  {!isLastWalkthroughStep && (
-                    <ChevronRight size={18} />
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+                  <div className="mt-8 flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        walkthroughStep === 0
+                          ? closeWalkthrough()
+                          : setWalkthroughStep((step) => step - 1)
+                      }
+                      className="rounded-xl px-4 py-3 text-sm font-semibold text-gray-500 transition hover:bg-gray-50 hover:text-[#142B4A]"
+                    >
+                      {walkthroughStep === 0 ? "Skip" : "Back"}
+                    </button>
 
+                    <button
+                      type="button"
+                      onClick={() =>
+                        isLastWalkthroughStep
+                          ? startPrintingFromWalkthrough()
+                          : setWalkthroughStep((step) => step + 1)
+                      }
+                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#F28C28] px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-orange-100"
+                    >
+                      {isLastWalkthroughStep
+                        ? "Start printing"
+                        : "Next step"}
+
+                      {!isLastWalkthroughStep && (
+                        <ChevronRight size={18} />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </motion.div>
+            </motion.div>
+          )}
+      </AnimatePresence>
+
+      {/* LOGIN PROMPT */}
       {showLoginPrompt && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-[#142B4A]/45 px-4">
           <div
@@ -1030,21 +1573,28 @@ export default function StudentDashboard() {
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-orange-50 text-2xl">
               🔐
             </div>
-            <h2 id="upload-login-title" className="mt-5 text-2xl font-bold text-[#142B4A]">
+
+            <h2
+              id="upload-login-title"
+              className="mt-5 text-2xl font-bold text-[#142B4A]"
+            >
               Login before uploading
             </h2>
+
             <p className="mt-3 text-sm leading-6 text-gray-500">
-              Please log in to upload documents and keep your print orders linked
-              to your account.
+              Please log in to upload documents and keep your
+              print orders linked to your account.
             </p>
+
             <div className="mt-6 flex flex-col gap-3">
-              <Link
-                href="/login"
-                onClick={() => setShowLoginPrompt(false)}
+              <button
+                type="button"
+                onClick={handleGoogleLogin}
                 className="rounded-xl bg-[#F28C28] px-5 py-3 text-sm font-semibold text-white transition hover:bg-orange-600"
               >
-                Go to login
-              </Link>
+                Continue with Google
+              </button>
+
               <button
                 type="button"
                 onClick={() => setShowLoginPrompt(false)}
@@ -1065,36 +1615,98 @@ export default function StudentDashboard() {
               {checkoutStage === "summary" && (
                 <>
                   <p className="text-sm font-semibold uppercase tracking-wider text-[#F28C28]">
-                    Step 1
+                    Final review
                   </p>
 
                   <h2 className="mt-2 text-2xl font-bold sm:text-3xl">
-                    Review your documents
+                    Review your order
                   </h2>
+
+                  <p className="mt-2 text-sm text-gray-500">
+                    Check your selected shop, documents, settings and
+                    estimated amount before confirming.
+                  </p>
+
+                  {/* Selected shop in summary */}
+                  <div className="mt-6 rounded-2xl border border-orange-100 bg-orange-50/60 p-4">
+                    <div className="flex items-center gap-3">
+                      {selectedShopData?.imageUrl ? (
+                        <img
+                          src={selectedShopData.imageUrl}
+                          alt={selectedShopData.name}
+                          className="h-12 w-12 rounded-xl object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-white text-[#F28C28]">
+                          <Printer size={22} />
+                        </div>
+                      )}
+
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold uppercase tracking-wide text-orange-700">
+                          Selected printing shop
+                        </p>
+                        <p className="mt-1 font-bold text-[#142B4A]">
+                          {selectedShop}
+                        </p>
+                        <p className="mt-1 text-xs text-gray-500">
+                          {selectedShopData?.address ||
+                            "Address unavailable"}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCheckoutStage("editing");
+                        setShopMenuOpen(true);
+                      }}
+                      className="mt-3 text-sm font-semibold text-[#C66A12] hover:underline"
+                    >
+                      Change printing shop
+                    </button>
+                  </div>
 
                   <div className="mt-6 space-y-3">
                     {documents.map((item, index) => (
                       <div
                         key={`${item.file.name}-${index}`}
-                        className="flex items-center justify-between gap-4 rounded-xl bg-[#EEF4F1] p-4"
+                        className="rounded-xl bg-[#EEF4F1] p-4"
                       >
-                        <div className="min-w-0">
-                          <p className="truncate font-semibold">
-                            {item.file.name}
-                          </p>
-                          <p className="mt-1 text-xs text-gray-500">
-                            {item.pages} pages · {item.settings.color} ·{" "}
-                            {item.settings.paperSize} ·{" "}
-                            {item.settings.copies}{" "}
-                            {item.settings.copies === 1
-                              ? "copy"
-                              : "copies"}
+                        <div className="flex items-start justify-between gap-4">
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold">
+                              {item.file.name}
+                            </p>
+
+                            <p className="mt-1 text-xs text-gray-500">
+                              {item.pages} pages · {item.settings.color} ·{" "}
+                              {item.settings.sides} ·{" "}
+                              {item.settings.paperSize}
+                            </p>
+
+                            <p className="mt-1 text-xs text-gray-500">
+                              {item.settings.orientation} ·{" "}
+                              {item.settings.copies}{" "}
+                              {item.settings.copies === 1
+                                ? "copy"
+                                : "copies"}{" "}
+                              · {item.settings.quality} ·{" "}
+                              {item.settings.binding}
+                            </p>
+
+                            {item.settings.pageRange === "Custom pages" && (
+                              <p className="mt-1 text-xs text-gray-500">
+                                Pages: {item.settings.customPageRange}
+                              </p>
+                            )}
+                          </div>
+
+                          <p className="shrink-0 font-bold text-[#142B4A]">
+                            ₹{getDocumentPrice(item).toFixed(2)}
                           </p>
                         </div>
-
-                        <p className="shrink-0 font-bold text-[#142B4A]">
-                          ₹{getDocumentPrice(item).toFixed(2)}
-                        </p>
                       </div>
                     ))}
                   </div>
@@ -1106,97 +1718,13 @@ export default function StudentDashboard() {
                     </span>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setCheckoutStage("shop")}
-                    className="mt-6 w-full rounded-xl bg-[#142B4A] px-5 py-3.5 text-sm font-semibold text-white hover:bg-[#1d3d66]"
-                  >
-                    Select a printing shop
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setCheckoutStage("editing")}
-                    className="mt-3 w-full rounded-xl px-5 py-3 text-sm font-semibold text-gray-500 hover:bg-gray-50"
-                  >
-                    Back to documents
-                  </button>
-                </>
-              )}
-
-              {checkoutStage === "shop" && (
-                <>
-                  <p className="text-sm font-semibold uppercase tracking-wider text-[#F28C28]">
-                    Step 2
-                  </p>
-
-                  <h2 className="mt-2 text-2xl font-bold sm:text-3xl">
-                    Select a printing shop
-                  </h2>
-
-                  <p className="mt-2 text-sm text-gray-500">
-                    Choose where you want to collect your printed documents.
-                  </p>
-
-                  <div className="mt-6 space-y-3">
-                    {isLoadingShops ? (
-                      <p className="rounded-xl bg-gray-50 p-4 text-sm text-gray-500">
-                        Loading active printing shops...
-                      </p>
-                    ) : shops.length === 0 ? (
-                      <p className="rounded-xl border border-orange-100 bg-orange-50 p-4 text-sm text-orange-800">
-                        No active printing shops are available right now.
-                      </p>
-                    ) : shops.filter((shop) => shop.isOpen).map((shop) => (
-                      <button
-                        key={shop.name}
-                        type="button"
-                        onClick={() => setSelectedShop(shop.name)}
-                        className={`flex w-full items-center justify-between rounded-xl border p-4 text-left transition ${
-                          selectedShop === shop.name
-                            ? "border-[#F28C28] bg-orange-50"
-                            : "border-gray-100 hover:border-orange-200"
-                        }`}
-                      >
-                        <span className="flex min-w-0 items-center gap-3">
-                          {shop.imageUrl ? (
-                            <img src={shop.imageUrl} alt="" className="h-12 w-12 shrink-0 rounded-xl object-cover" />
-                          ) : (
-                            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-orange-50 text-lg">🏪</span>
-                          )}
-                          <span>
-                          <span className="block font-semibold">
-                            {shop.name}
-                          </span>
-                          <span className="text-xs text-gray-500">
-                            {shop.address || "Address unavailable"}
-                          </span>
-                          {shop.prices && (
-                            <span className="mt-1 block text-[11px] text-gray-400">
-                              B&amp;W ₹{shop.prices.blackWhite} · Colour ₹
-                              {shop.prices.colour}
-                            </span>
-                          )}
-                          </span>
-                        </span>
-
-                        {selectedShop === shop.name && (
-                          <CheckCircle2
-                            className="text-green-600"
-                            size={20}
-                          />
-                        )}
-                      </button>
-                    ))}
-                  </div>
-
                   {authStatus !== "authenticated" && (
                     <div className="mt-5 rounded-xl border border-orange-100 bg-orange-50 p-4 text-sm text-orange-800">
-                      Sign in with Google before placing your order. Your order history is linked to your account.
+                      Sign in with Google before placing your order.
                       <button
                         type="button"
                         onClick={handleGoogleLogin}
-                        className="mt-3 block font-bold underline"
+                        className="mt-2 block font-bold underline"
                       >
                         Continue with Google
                       </button>
@@ -1207,23 +1735,24 @@ export default function StudentDashboard() {
                     type="button"
                     disabled={
                       !selectedShop ||
+                      documents.length === 0 ||
                       isSavingOrder ||
                       authStatus !== "authenticated"
                     }
-                    onClick={saveOrderAndLoadDashboard}
-                    className="mt-6 w-full rounded-xl bg-[#142B4A] px-5 py-3.5 text-sm font-semibold text-white hover:bg-[#1d3d66] disabled:cursor-not-allowed disabled:opacity-40"
+                    onClick={() => void saveOrderAndLoadDashboard()}
+                    className="mt-6 w-full rounded-xl bg-[#142B4A] px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-[#1d3d66] disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     {isSavingOrder
                       ? "Creating your order..."
-                      : "Place order"}
+                      : "Confirm order and generate OTP"}
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => setCheckoutStage("summary")}
+                    onClick={() => setCheckoutStage("editing")}
                     className="mt-3 w-full rounded-xl px-5 py-3 text-sm font-semibold text-gray-500 hover:bg-gray-50"
                   >
-                    Back to summary
+                    Back to documents
                   </button>
                 </>
               )}
@@ -1243,7 +1772,8 @@ export default function StudentDashboard() {
                   </h2>
 
                   <p className="mt-2 text-center text-sm text-gray-500">
-                    Show this OTP at {selectedShop} when collecting your prints.
+                    Show this OTP at {selectedShop} when collecting
+                    your prints.
                   </p>
 
                   <p className="mt-3 text-center text-xs text-gray-400">
@@ -1262,8 +1792,11 @@ export default function StudentDashboard() {
                   </div>
 
                   <div className="rounded-xl bg-orange-50 p-4 text-center text-xs leading-5 text-orange-800">
-                    Keep this OTP private and share it only with the printing shop when collecting your order.
+                    Keep this OTP private and share it only with the
+                    printing shop when collecting your order.
                   </div>
+
+                  
 
                   <button
                     type="button"
@@ -1283,62 +1816,74 @@ export default function StudentDashboard() {
         <div className="mx-auto flex h-[65px] max-w-[1450px] items-center justify-between px-4 sm:px-8 lg:px-12">
           <Link href="/student" className="flex items-center">
             <Image
-  src="/images/logo.png"
-  alt="PrintMitra"
-  priority
-  width={220}
-  height={68}
-  className="
-    w-auto
-    h-17
-    sm:h-17
-    md:h-14
-    lg:h-16
-    xl:h-20
-    object-contain
-    -ml-5
-    sm:-ml-4
-    md:-ml-6
-  "
-/>
+              src="/images/logo.png"
+              alt="PrintMitra"
+              priority
+              width={220}
+              height={68}
+              className="h-17 w-auto object-contain -ml-5 sm:-ml-4 md:-ml-6"
+            />
           </Link>
 
           <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={openWalkthrough}
+              aria-label="Open the PrintMitra walkthrough"
+              className="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm font-semibold text-[#142B4A] transition hover:border-orange-300 hover:text-[#F28C28]"
+            >
+              <CircleHelp size={18} />
+              <span className="hidden sm:inline">Walkthrough</span>
+            </button>
+
             {authStatus === "loading" ? (
               <span className="text-sm text-gray-400">
                 Checking account...
               </span>
             ) : user ? (
               <>
+                {/* Notifications */}
                 <div className="relative">
                   <button
                     type="button"
                     aria-label="Notifications"
                     aria-expanded={notificationsOpen}
-                    onClick={() => setNotificationsOpen((open) => !open)}
+                    onClick={() =>
+                      setNotificationsOpen((open) => !open)
+                    }
                     className="relative rounded-full border border-gray-200 bg-white p-2.5 text-[#142B4A] transition hover:border-orange-300"
                   >
                     <Bell size={19} />
+
                     {unreadNotifications > 0 && (
-                      <span className="absolute -right-1 -top-1 flex min-h-5 min-w-5 items-center justify-center rounded-full bg-[#F28C28] px-1 text-[10px] font-bold text-white">
-                        {unreadNotifications > 9 ? "9+" : unreadNotifications}
+                      <span className="absolute -right-1 -top-1 flex min-h-5 min-w-5 items-center justify-center rounded-full bg-[#F28C28] px-1 text-xs font-bold text-white">
+                        {unreadNotifications > 9
+                          ? "9+"
+                          : unreadNotifications}
                       </span>
                     )}
                   </button>
+
                   {notificationsOpen && (
                     <div className="absolute right-0 top-full z-50 mt-2 w-[min(22rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-xl">
                       <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3">
-                        <p className="text-sm font-bold text-[#142B4A]">Notifications</p>
+                        <p className="text-sm font-bold text-[#142B4A]">
+                          Notifications
+                        </p>
+
                         {unreadNotifications > 0 && (
                           <button
                             type="button"
-                            onClick={() => void markAllNotificationsRead()}
+                            onClick={() =>
+                              void markAllNotificationsRead()
+                            }
                             className="text-xs font-semibold text-[#F28C28] hover:underline"
                           >
                             Mark all read
                           </button>
                         )}
                       </div>
+
                       <div className="max-h-80 overflow-y-auto">
                         {notifications.length === 0 ? (
                           <p className="px-4 py-8 text-center text-sm text-gray-500">
@@ -1351,26 +1896,39 @@ export default function StudentDashboard() {
                               key={notification.id}
                               onClick={() => {
                                 if (!notification.read_at) {
-                                  void markNotificationRead(notification.id);
+                                  void markNotificationRead(
+                                    notification.id
+                                  );
                                 }
                               }}
                               className={`w-full border-b border-gray-50 px-4 py-3 text-left transition hover:bg-orange-50 ${
-                                notification.read_at ? "bg-white" : "bg-orange-50/50"
+                                notification.read_at
+                                  ? "bg-white"
+                                  : "bg-orange-50/50"
                               }`}
                             >
                               <div className="flex items-start gap-2">
-                                <span className={`mt-1 h-2 w-2 shrink-0 rounded-full ${
-                                  notification.read_at ? "bg-gray-200" : "bg-[#F28C28]"
-                                }`} />
+                                <span
+                                  className={`mt-1 h-2 w-2 shrink-0 rounded-full ${
+                                    notification.read_at
+                                      ? "bg-gray-200"
+                                      : "bg-[#F28C28]"
+                                  }`}
+                                />
+
                                 <span className="min-w-0">
                                   <span className="block text-sm font-semibold text-gray-800">
                                     {notification.title}
                                   </span>
+
                                   <span className="mt-1 block text-xs leading-5 text-gray-500">
                                     {notification.message}
                                   </span>
-                                  <span className="mt-1 block text-[10px] text-gray-400">
-                                    {new Date(notification.created_at).toLocaleString()}
+
+                                  <span className="mt-1 block text-xs text-gray-500">
+                                    {new Date(
+                                      notification.created_at
+                                    ).toLocaleString()}
                                   </span>
                                 </span>
                               </div>
@@ -1381,37 +1939,39 @@ export default function StudentDashboard() {
                     </div>
                   )}
                 </div>
+
+                {/* Profile */}
                 <div className="group relative">
-                <button
-                  type="button"
-                  className="flex items-center gap-2 rounded-full border border-gray-200 bg-white p-1.5 pr-3 transition hover:border-orange-300"
-                >
-                  <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#142B4A] font-bold text-white">
-                    {user.name.charAt(0).toUpperCase()}
-                  </span>
-
-                  <span className="hidden text-sm font-semibold sm:block">
-                    {user.name}
-                  </span>
-                </button>
-
-                <div className="invisible absolute right-0 top-full mt-2 w-52 translate-y-2 rounded-xl border border-gray-100 bg-white p-3 opacity-0 shadow-xl transition-all group-hover:visible group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:visible group-focus-within:translate-y-0 group-focus-within:opacity-100">
-                  <p className="truncate text-sm font-semibold">
-                    {user.name}
-                  </p>
-
-                  <p className="mb-3 truncate text-xs text-gray-400">
-                    {user.email}
-                  </p>
-
                   <button
                     type="button"
-                    onClick={handleLogout}
-                    className="w-full rounded-lg bg-gray-50 px-3 py-2 text-left text-sm text-gray-600 hover:bg-gray-100"
+                    className="flex items-center gap-2 rounded-full border border-gray-200 bg-white p-1.5 pr-3 transition hover:border-orange-300"
                   >
-                    Sign out
+                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#142B4A] font-bold text-white">
+                      {user.name.charAt(0).toUpperCase()}
+                    </span>
+
+                    <span className="hidden text-sm font-semibold sm:block">
+                      {user.name}
+                    </span>
                   </button>
-                </div>
+
+                  <div className="invisible absolute right-0 top-full mt-2 w-52 translate-y-2 rounded-xl border border-gray-100 bg-white p-3 opacity-0 shadow-xl transition-all group-hover:visible group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:visible group-focus-within:translate-y-0 group-focus-within:opacity-100">
+                    <p className="truncate text-sm font-semibold">
+                      {user.name}
+                    </p>
+
+                    <p className="mb-3 truncate text-xs text-gray-400">
+                      {user.email}
+                    </p>
+
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      className="w-full rounded-lg bg-gray-50 px-3 py-2 text-left text-sm text-gray-600 hover:bg-gray-100"
+                    >
+                      Sign out
+                    </button>
+                  </div>
                 </div>
               </>
             ) : (
@@ -1467,25 +2027,138 @@ export default function StudentDashboard() {
               </span>
             </h1>
 
-            <p className="mt-6 max-w-sm text-sm leading-6 text-gray-500 sm:text-base">
-              Upload your documents once and collect crisp prints from a shop
-              near you.
-            </p>
+            <br />
           </section>
 
-          {/* UPLOAD SECTION */}
-          <section
-            id="upload"
-            className="reveal reveal-delay-1 min-w-0"
-          >
+          {/* SELECTED PRINTING SHOP */}
+          {(() => {
+            const currentSelectedShop = shops.find(
+              (shop) => shop.name === selectedShop
+            );
+
+            return (
+              <div 
+                id="shop-section" 
+                className="relative z-20 mb-5 rounded-2xl" 
+                >
+                {/* STEP 1 LABEL */}
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-[#F28C28]">
+                  Step 1
+                </p>
+
+                <div
+  className={`flex min-h-[52px] items-start justify-between gap-2 rounded-xl border border-[#d5dce7] bg-white px-3.5 py-3 shadow-sm transition-all duration-300 sm:items-center ${
+    highlightShop
+      ? "ring-4 ring-[#F28C28] ring-offset-2"
+      : ""
+  }`}
+>
+                  <div className="flex min-w-0 flex-1 items-start gap-2">
+                    <MapPin className="mt-0.5 h-[17px] w-[17px] shrink-0 text-[#f28c28] sm:mt-0" />
+
+                    <p className="text-sm text-slate-600">
+                      Printing at{" "}
+                      <span className="font-semibold text-slate-900 break-words">
+                        {currentSelectedShop?.name || "Select a printing shop"}
+                      </span>
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowShopMenu((prev) => !prev)}
+                    className="flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-sm font-semibold text-[#f28c28] transition hover:bg-[#f28c28]/10"
+                  >
+                    {currentSelectedShop ? "Change" : "Choose shop"}
+                    <ChevronDown
+                      className={`h-4 w-4 transition-transform ${
+                        showShopMenu ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* SHOP SELECTION MENU */}
+                {showShopMenu && (
+                  <div className="absolute left-0 right-0 top-full z-50 mt-2 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+                    <div className="border-b border-slate-100 px-4 py-3">
+                      <p className="text-sm font-semibold text-slate-900">
+                        Choose printing shop
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Select where you want to collect your documents.
+                      </p>
+                    </div>
+
+                    <div className="max-h-64 overflow-y-auto p-2">
+                      {shops.length === 0 ? (
+                        <p className="px-3 py-4 text-center text-sm text-slate-500">
+                          No printing shops available.
+                        </p>
+                      ) : (
+                        shops.map((shop) => (
+                          <button
+                            key={shop.id}
+                            type="button"
+                            disabled={!shop.isOpen}
+                            onClick={() => {
+                              setSelectedShop(shop.name);
+                              setShowShopMenu(false);
+                            }}
+                            className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-3 text-left transition ${
+                              selectedShop === shop.name
+                                ? "bg-[#f28c28]/10"
+                                : "hover:bg-slate-50"
+                            } ${
+                              !shop.isOpen
+                                ? "cursor-not-allowed opacity-50"
+                                : ""
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-slate-900 break-words">
+                                {shop.name}
+                              </p>
+                              <p className="mt-1 text-xs text-slate-500 break-words">
+                                {shop.address}
+                              </p>
+                            </div>
+
+                            <span
+                              className={`shrink-0 rounded-full px-2 py-1 text-xs font-medium ${
+                                shop.isOpen
+                                  ? "bg-green-50 text-green-700"
+                                  : "bg-slate-100 text-slate-500"
+                              }`}
+                            >
+                              {shop.isOpen ? "Open" : "Closed"}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          
+{/* UPLOAD SECTION */}
+<section
+  id="upload"
+  className="min-w-0 scroll-mt-24 rounded-3xl" 
+>
+
             <div className="mb-5">
-              <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">
+              <br />
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#F28C28]">
+                Step 2
+              </p>
+
+              <h2 className="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">
                 Upload your documents
               </h2>
-
-              <p className="mt-2 text-sm text-gray-500 sm:text-base">
-                Select your files to get started with your print order.
-              </p>
             </div>
 
             {/* Drop zone */}
@@ -1505,11 +2178,15 @@ export default function StudentDashboard() {
               }}
               onDrop={handleDrop}
               onClick={handleUploadAccess}
-              className={`group flex min-h-[260px] cursor-pointer flex-col items-center justify-center rounded-3xl border-2 border-dashed px-5 py-10 text-center transition-all duration-300 sm:min-h-[300px] ${
-                dragging
-                  ? "scale-[1.01] border-[#F28C28] bg-orange-50"
-                  : "border-gray-200 bg-white hover:border-orange-300 hover:bg-orange-50/30"
-              }`}
+              className={`group flex min-h-[260px] cursor-pointer flex-col items-center justify-center rounded-3xl border-2 border-dashed px-5 py-10 text-center transition-all duration-300 ${
+  highlightUpload
+    ? "ring-4 ring-[#F28C28] ring-offset-2"
+    : ""
+} ${
+  dragging
+    ? "scale-[1.01] border-[#F28C28] bg-orange-50"
+    : "border-gray-200 bg-white hover:border-orange-300 hover:bg-orange-50/30"
+}`}
             >
               <div className="mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-orange-50 text-[#F28C28] transition duration-300 group-hover:-translate-y-1 group-hover:bg-orange-100">
                 <UploadCloud size={32} strokeWidth={1.8} />
@@ -1536,13 +2213,13 @@ export default function StudentDashboard() {
               </button>
 
               <p className="mt-5 text-xs text-gray-400">
-                PDF, JPG and PNG · Maximum 15 MB per file
+                PDF, DOCX, JPG and PNG · Maximum 100 MB for total documents.
               </p>
 
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                accept=".pdf,.docx,.jpg,.jpeg,.png,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/jpeg,image/png"
                 multiple
                 className="hidden"
                 onChange={(event) => {
@@ -1555,15 +2232,7 @@ export default function StudentDashboard() {
               />
             </div>
 
-            {/* Error message */}
-            {error && (
-              <div
-                role="alert"
-                className="mt-4 rounded-xl border border-red-100 bg-red-50 p-4 text-sm text-red-600"
-              >
-                {error}
-              </div>
-            )}
+            
 
             {/* Selected documents */}
             {documents.length > 0 && (
@@ -1611,17 +2280,24 @@ export default function StudentDashboard() {
                         className="flex cursor-pointer items-start gap-3 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[#F28C28]"
                       >
                         <div className="rounded-lg bg-white p-2.5 text-[#F28C28]">
-                          {item.file.type === "application/pdf" ? (
+                          {getSupportedFileKind(item.file) === "pdf" ? (
                             <span className="flex h-10 w-10 flex-col items-center justify-center rounded-lg bg-red-50 text-red-500">
                               <FileText size={19} />
-                              <span className="text-[8px] font-bold">
+                              <span className="text-xs font-bold">
                                 PDF
+                              </span>
+                            </span>
+                          ) : getSupportedFileKind(item.file) === "docx" ? (
+                            <span className="flex h-10 w-10 flex-col items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+                              <FileText size={19} />
+                              <span className="text-xs font-bold">
+                                DOCX
                               </span>
                             </span>
                           ) : (
                             <span className="flex h-10 w-10 flex-col items-center justify-center rounded-lg bg-blue-50 text-blue-500">
                               <FileImage size={19} />
-                              <span className="text-[8px] font-bold">
+                              <span className="text-xs font-bold">
                                 IMG
                               </span>
                             </span>
@@ -1643,8 +2319,10 @@ export default function StudentDashboard() {
                             {item.settings.color} · {item.settings.sides} ·{" "}
                             {item.settings.paperSize} ·{" "}
                             {item.settings.copies}{" "}
-                            {item.settings.copies === 1 ? "copy" : "copies"} ·
-                            MRP ₹{getDocumentPrice(item).toFixed(2)}
+                            {item.settings.copies === 1
+                              ? "copy"
+                              : "copies"}{" "}
+                            · MRP ₹{getDocumentPrice(item).toFixed(2)}
                           </p>
                         </div>
 
@@ -1663,18 +2341,23 @@ export default function StudentDashboard() {
 
                       {expandedDocumentIndex === index && (
                         <div className="mt-4 border-t border-gray-200 pt-4">
+                          {/* Document preview */}
                           <div className="mb-5 overflow-hidden rounded-2xl border border-gray-200 bg-white">
                             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-4 py-3">
                               <div>
                                 <p className="text-sm font-bold text-[#142B4A]">
                                   Document preview
                                 </p>
+
                                 <p className="text-xs text-gray-400">
-                                  {item.file.type === "application/pdf"
-                                    ? `${item.pages} pages · use the PDF viewer controls to navigate`
-                                    : "Original image preview"}
+                                  {getSupportedFileKind(item.file) === "pdf"
+                                    ? `${item.pages} pages · PDF preview`
+                                    : getSupportedFileKind(item.file) === "docx"
+                                      ? "Word document uploaded · preview is not available here"
+                                      : "Original image preview"}
                                 </p>
                               </div>
+
                               <div className="flex items-center gap-1">
                                 <button
                                   type="button"
@@ -1688,9 +2371,11 @@ export default function StudentDashboard() {
                                 >
                                   <ZoomOut size={17} />
                                 </button>
+
                                 <span className="min-w-12 text-center text-xs font-semibold text-gray-500">
                                   {Math.round(previewZoom * 100)}%
                                 </span>
+
                                 <button
                                   type="button"
                                   aria-label="Zoom in"
@@ -1705,21 +2390,45 @@ export default function StudentDashboard() {
                                 </button>
                               </div>
                             </div>
+
                             <div className="flex min-h-64 items-center justify-center overflow-auto bg-gray-100 p-4 sm:min-h-80">
                               <div
                                 style={{
                                   width: `${previewZoom * 100}%`,
-                                  height: `${previewZoom * 100}%`,
                                   minHeight: "16rem",
                                 }}
                                 className="flex items-center justify-center transition-all"
                               >
-                                {item.file.type === "application/pdf" ? (
+                                {getSupportedFileKind(item.file) === "pdf" ? (
                                   <iframe
                                     title={`Preview of ${item.file.name}`}
                                     src={item.previewUrl}
                                     className="h-64 w-full rounded-lg bg-white shadow-sm sm:h-80"
                                   />
+                                ) : getSupportedFileKind(item.file) === "docx" ? (
+                                  <div className="flex min-h-64 flex-col items-center justify-center gap-3 rounded-lg bg-white p-6 text-center sm:min-h-80">
+                                    <FileText
+                                      size={42}
+                                      className="text-blue-600"
+                                    />
+
+                                    <p className="font-semibold text-[#142B4A]">
+                                      {item.file.name}
+                                    </p>
+
+                                    <p className="text-sm text-gray-500">
+                                      DOCX is uploaded and ready for printing.
+                                      An in-browser preview is not available.
+                                    </p>
+
+                                    <a
+                                      href={item.previewUrl}
+                                      download={item.file.name}
+                                      className="rounded-lg bg-[#142B4A] px-4 py-2 text-sm font-semibold text-white"
+                                    >
+                                      Download document
+                                    </a>
+                                  </div>
                                 ) : (
                                   <Image
                                     src={item.previewUrl}
@@ -1734,14 +2443,45 @@ export default function StudentDashboard() {
                             </div>
                           </div>
 
-                          <button
-                            type="button"
-                            onClick={() => applySettingsToAll(index)}
-                            className="mb-4 rounded-lg bg-orange-50 px-3 py-2 text-left text-sm font-semibold text-[#F28C28] transition hover:bg-orange-100"
-                          >
-                            Apply this document&apos;s settings to all documents
-                          </button>
+                          
+{/* APPLY SETTINGS TO ALL DOCUMENTS */}
+<div className="mb-4 rounded-xl border border-orange-100 bg-orange-50/60 p-3">
+  <label
+    className={`flex items-center gap-2 text-sm font-medium text-[#142B4A] ${
+      documents.length < 2
+        ? "cursor-not-allowed opacity-50"
+        : "cursor-pointer"
+    }`}
+  >
+    <input
+      type="checkbox"
+      checked={applySettingsConfirmed}
+      disabled={documents.length < 2}
+      onChange={(event) => {
+        if (event.target.checked) {
+          applySettingsToAll(index);
+        } else {
+          setApplySettingsConfirmed(false);
+          setError("");
+        }
+      }}
+      className="h-4 w-4 shrink-0 accent-[#F28C28]"
+    />
 
+    <span>
+      Apply this document&apos;s print settings to all documents.
+    </span>
+  </label>
+
+  {documents.length < 2 && (
+    <p className="mt-2 pl-6 text-xs text-gray-500">
+      Add at least one more document to use this option.
+    </p>
+  )}
+</div>
+
+
+                          {/* Document settings */}
                           <div className="grid gap-3 min-[520px]:grid-cols-2">
                             <label className="text-xs font-semibold text-gray-500">
                               Print colour
@@ -1749,7 +2489,8 @@ export default function StudentDashboard() {
                                 value={item.settings.color}
                                 onChange={(event) =>
                                   updateDocumentSettings(index, {
-                                    color: event.target.value as PrintSettings["color"],
+                                    color: event.target
+                                      .value as PrintSettings["color"],
                                   })
                                 }
                                 className="mt-1 w-full rounded-lg border border-gray-200 bg-white px-2 py-2 text-sm font-normal text-gray-700"
@@ -1765,7 +2506,8 @@ export default function StudentDashboard() {
                                 value={item.settings.sides}
                                 onChange={(event) =>
                                   updateDocumentSettings(index, {
-                                    sides: event.target.value as PrintSettings["sides"],
+                                    sides: event.target
+                                      .value as PrintSettings["sides"],
                                   })
                                 }
                                 className="mt-1 w-full rounded-lg border border-gray-200 bg-white px-2 py-2 text-sm font-normal text-gray-700"
@@ -1781,7 +2523,8 @@ export default function StudentDashboard() {
                                 value={item.settings.paperSize}
                                 onChange={(event) =>
                                   updateDocumentSettings(index, {
-                                    paperSize: event.target.value as PrintSettings["paperSize"],
+                                    paperSize: event.target
+                                      .value as PrintSettings["paperSize"],
                                   })
                                 }
                                 className="mt-1 w-full rounded-lg border border-gray-200 bg-white px-2 py-2 text-sm font-normal text-gray-700"
@@ -1798,7 +2541,8 @@ export default function StudentDashboard() {
                                 value={item.settings.orientation}
                                 onChange={(event) =>
                                   updateDocumentSettings(index, {
-                                    orientation: event.target.value as PrintSettings["orientation"],
+                                    orientation: event.target
+                                      .value as PrintSettings["orientation"],
                                   })
                                 }
                                 className="mt-1 w-full rounded-lg border border-gray-200 bg-white px-2 py-2 text-sm font-normal text-gray-700"
@@ -1835,7 +2579,8 @@ export default function StudentDashboard() {
                                 value={item.settings.pageRange}
                                 onChange={(event) =>
                                   updateDocumentSettings(index, {
-                                    pageRange: event.target.value as PrintSettings["pageRange"],
+                                    pageRange: event.target
+                                      .value as PrintSettings["pageRange"],
                                   })
                                 }
                                 className="mt-1 w-full rounded-lg border border-gray-200 bg-white px-2 py-2 text-sm font-normal text-gray-700"
@@ -1844,7 +2589,8 @@ export default function StudentDashboard() {
                                 <option>Custom pages</option>
                               </select>
 
-                              {item.settings.pageRange === "Custom pages" && (
+                              {item.settings.pageRange ===
+                                "Custom pages" && (
                                 <input
                                   type="text"
                                   aria-label="Custom page range"
@@ -1866,7 +2612,8 @@ export default function StudentDashboard() {
                                 value={item.settings.quality}
                                 onChange={(event) =>
                                   updateDocumentSettings(index, {
-                                    quality: event.target.value as PrintSettings["quality"],
+                                    quality: event.target
+                                      .value as PrintSettings["quality"],
                                   })
                                 }
                                 className="mt-1 w-full rounded-lg border border-gray-200 bg-white px-2 py-2 text-sm font-normal text-gray-700"
@@ -1882,7 +2629,8 @@ export default function StudentDashboard() {
                                 value={item.settings.binding}
                                 onChange={(event) =>
                                   updateDocumentSettings(index, {
-                                    binding: event.target.value as PrintSettings["binding"],
+                                    binding: event.target
+                                      .value as PrintSettings["binding"],
                                   })
                                 }
                                 className="mt-1 w-full rounded-lg border border-gray-200 bg-white px-2 py-2 text-sm font-normal text-gray-700"
@@ -1899,28 +2647,42 @@ export default function StudentDashboard() {
                   ))}
                 </div>
 
+                {/* Total estimate */}
+                <div className="mt-5 flex items-center justify-between rounded-xl bg-orange-50 p-4">
+                  <div>
+                    <p className="text-xs text-gray-500">
+                      Estimated total MRP
+                    </p>
+                    <p className="mt-1 text-xl font-bold text-[#142B4A]">
+                      ₹{totalAmount.toFixed(2)}
+                    </p>
+                  </div>
+
+                  <span className="text-xs text-gray-500">
+                    {documents.length}{" "}
+                    {documents.length === 1 ? "document" : "documents"}
+                  </span>
+                </div>
+
                 <button
                   type="button"
                   disabled={documents.length === 0}
-                  onClick={() => {
-                    setError("");
-                    setCheckoutStage("summary");
-                  }}
-                  className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-[#142B4A] px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-[#1d3d66] disabled:cursor-not-allowed disabled:opacity-40"
+                  onClick={openSummary}
+                  className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-[#142B4A] px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-[#1d3d66] disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  Review document summary
+                  Review order summary
                   <ArrowUpRight size={18} />
                 </button>
 
                 <p className="mt-3 text-center text-xs text-gray-400">
-                  Every document keeps its own print settings.
+                  Each document can have its own printing settings.
                 </p>
               </div>
             )}
           </section>
         </div>
 
-        {/* HOW IT WORKS */}
+       {/* HOW IT WORKS */}
         <section
           id="how-it-works"
           className="reveal reveal-delay-2 mb-20 mt-16 lg:mt-24"
@@ -1939,51 +2701,81 @@ export default function StudentDashboard() {
             {[
               {
                 number: "01",
-                title: "Upload",
+                title: "Choose a shop",
                 description:
-                  "Choose your documents and upload them securely.",
-                icon: UploadCloud,
+                  "Select your preferred printing shop before uploading.",
+                icon: Printer,
               },
               {
                 number: "02",
-                title: "Choose a shop",
+                title: "Upload",
                 description:
-                  "Select your preferred printing shop and settings.",
-                icon: Printer,
+                  "Choose your documents and configure your print settings.",
+                icon: UploadCloud,
               },
               {
                 number: "03",
                 title: "Collect",
                 description:
-                  "Track your order and collect using your OTP.",
+                  "Review your order and collect using your OTP.",
                 icon: CheckCircle2,
               },
             ].map((item) => {
               const Icon = item.icon;
-              const isUploadStep = item.number === "01";
+              const isUploadStep = item.number === "02";
+              const isShopStep = item.number === "01";
+              const isCollectStep = item.number === "03";
 
               return (
                 <button
                   key={item.number}
                   type="button"
-                  onClick={isUploadStep ? goToUpload : undefined}
-                  className={`w-full rounded-2xl border border-gray-100 bg-white p-5 text-left sm:p-7 ${
-                    isUploadStep
-                      ? "transition duration-300 hover:-translate-y-1 hover:border-orange-200 hover:shadow-lg"
-                      : "cursor-default"
-                  }`}
+                  onClick={() => {
+                    setShowShopMenu(false);
+
+                    if (isUploadStep) {
+                      goToUpload();
+                      setHighlightUpload(true);
+                      window.setTimeout(
+                        () => setHighlightUpload(false),
+                        1500
+                      );
+                    } else if (isShopStep) {
+                      document
+                        .getElementById("shop-section")
+                        ?.scrollIntoView({
+                          behavior: "smooth",
+                          block: "start",
+                        });
+                      setHighlightShop(true);
+                      window.setTimeout(
+                        () => setHighlightShop(false),
+                        1500
+                      );
+                    } else if (isCollectStep) {
+                      goToOrders();
+                      setHighlightOrders(true);
+                      window.setTimeout(
+                        () => setHighlightOrders(false),
+                        1500
+                      );
+                    }
+                  }}
+                  className="group w-full cursor-pointer rounded-2xl border border-gray-100 bg-white p-5 text-left transition-all duration-300 hover:-translate-y-1 hover:scale-[1.02] hover:border-orange-200 hover:shadow-lg sm:p-7"
                 >
                   <div className="mb-5 flex items-center justify-between">
                     <div className="rounded-xl bg-orange-50 p-3 text-[#F28C28]">
                       <Icon size={24} />
                     </div>
 
-                    <span className="text-2xl font-bold text-gray-100">
+                    <span className="text-2xl font-bold text-black">
                       {item.number}
                     </span>
                   </div>
 
-                  <h3 className="text-lg font-bold">{item.title}</h3>
+                  <h3 className="text-lg font-bold">
+                    {item.title}
+                  </h3>
 
                   <p className="mt-2 text-sm leading-6 text-gray-500">
                     {item.description}
@@ -1997,9 +2789,13 @@ export default function StudentDashboard() {
         {/* RECENT ORDERS */}
         <section
           id="orders"
-          className="reveal reveal-delay-3 scroll-mt-28"
+          className={`scroll-mt-28 rounded-3xl transition-all duration-300 ${
+            highlightOrders
+              ? "ring-4 ring-[#F28C28] ring-offset-4"
+              : ""
+          }`}
         >
-          <div className="mb-7 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+          <div className="mb-5 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
             <div>
               <p className="text-sm font-semibold uppercase tracking-wider text-[#F28C28]">
                 Your activity
@@ -2009,35 +2805,95 @@ export default function StudentDashboard() {
                 Recent Orders
               </h2>
 
-              <p className="mt-2 text-sm text-gray-500">
-                Keep track of your printing history and collection OTPs.
+              <p className="mt-1 text-sm text-gray-500">
+                Track your orders and collection details.
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
               {authStatus === "authenticated" && (
                 <button
                   type="button"
-                  onClick={() => setOrdersRefreshToken((value) => value + 1)}
+                  onClick={() =>
+                    setOrdersRefreshToken((value) => value + 1)
+                  }
                   disabled={isLoadingOrders}
                   className="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm font-semibold text-gray-600 transition hover:border-orange-200 hover:text-[#F28C28] disabled:opacity-50"
                 >
-                  <RefreshCw size={16} className={isLoadingOrders ? "animate-spin" : ""} />
+                  <RefreshCw
+                    size={16}
+                    className={
+                      isLoadingOrders ? "animate-spin" : ""
+                    }
+                  />
                   Refresh
                 </button>
               )}
-              {orders.length > 3 && (
+
+              {filteredOrders.length > 3 && (
                 <button
                   type="button"
-                  onClick={() => setShowAllOrders((previous) => !previous)}
+                  onClick={() =>
+                    setShowAllOrders((previous) => !previous)
+                  }
                   className="inline-flex items-center gap-2 text-sm font-semibold text-[#F28C28] transition hover:gap-3"
                 >
-                  {showAllOrders ? "Show less" : "View all history"}
-                  <ChevronRight size={18} className={`transition-transform ${showAllOrders ? "rotate-90" : ""}`} />
+                  {showAllOrders ? "Show recent" : "View All History"}
+
+                  <ChevronRight
+                    size={18}
+                    className={`transition-transform ${
+                      showAllOrders ? "rotate-90" : ""
+                    }`}
+                  />
                 </button>
               )}
             </div>
           </div>
+
+          {authStatus === "authenticated" && orders.length > 0 && (
+            <div className="mb-4 flex flex-col gap-3 rounded-2xl border border-gray-100 bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
+              <label className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-gray-200 px-3 focus-within:border-orange-300">
+                <Search size={16} className="shrink-0 text-gray-400" />
+                <input
+                  type="search"
+                  value={ordersSearch}
+                  onChange={(event) => {
+                    setOrdersSearch(event.target.value);
+                    setShowAllOrders(true);
+                  }}
+                  placeholder="Search order ID or document"
+                  aria-label="Search order ID or document name"
+                  className="h-10 min-w-0 w-full bg-transparent text-sm outline-none"
+                />
+              </label>
+              <div role="group" aria-label="Filter recent orders" className="grid grid-cols-2 gap-1 rounded-xl bg-gray-50 p-1 min-[420px]:grid-cols-4">
+                {([
+                  ["all", "All"],
+                  ["active", "Active"],
+                  ["completed", "Completed"],
+                  ["rejected", "Rejected"],
+                ] as const).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={ordersFilter === value}
+                    onClick={() => {
+                      setOrdersFilter(value);
+                      setShowAllOrders(true);
+                    }}
+                    className={`rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                      ordersFilter === value
+                        ? "bg-[#142B4A] text-white shadow-sm"
+                        : "text-gray-500 hover:bg-white hover:text-[#142B4A]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {authStatus === "loading" || isLoadingOrders ? (
             <div className="rounded-2xl border border-gray-100 bg-white p-10 text-center text-sm text-gray-500">
@@ -2054,7 +2910,8 @@ export default function StudentDashboard() {
               </h3>
 
               <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-gray-500">
-                Your printing history and collection OTPs are securely linked to your Google account.
+                Your printing history and collection OTPs are securely
+                linked to your Google account.
               </p>
 
               <button
@@ -2076,7 +2933,8 @@ export default function StudentDashboard() {
               </h3>
 
               <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-gray-500">
-                Your orders will appear here after you place your first print order.
+                Your orders will appear here after you place your first
+                print order.
               </p>
 
               <button
@@ -2087,12 +2945,18 @@ export default function StudentDashboard() {
                 Upload a document
               </button>
             </div>
+          ) : filteredOrders.length === 0 ? (
+            <div className="rounded-2xl border border-gray-100 bg-white px-5 py-10 text-center">
+              <Search size={22} className="mx-auto text-gray-300" />
+              <h3 className="mt-3 text-sm font-bold text-[#142B4A]">No matching orders</h3>
+              <p className="mt-1 text-sm text-gray-500">Try a different search or filter.</p>
+            </div>
           ) : (
-            <div className="space-y-4">
+            <div className="space-y-3">
               {ordersToShow.map((order) => {
                 const canShowOtp =
                   order.status === "Pending" &&
-                  Boolean(order.otp);
+                    Boolean(order.otp);
 
                 const statusClasses =
                   order.status === "Completed"
@@ -2105,156 +2969,226 @@ export default function StudentDashboard() {
 
                 return (
                   <article
-                    key={order.id}
-                    className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm transition duration-300 hover:border-orange-100 hover:shadow-md sm:p-6"
+                    key={order.rawId}
+                    className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm transition hover:border-orange-200 sm:p-5"
                   >
-                    <div className="flex flex-wrap items-start justify-between gap-4">
-                      <div className="flex min-w-0 items-center gap-3">
-                        <div className="rounded-xl bg-red-50 p-3 text-red-500">
-                          <FileText size={23} />
-                        </div>
-
+                    <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
-                          <h3 className="truncate text-sm font-bold text-[#142B4A] sm:text-base">
-                            {order.document}
+                          <h3 className="text-sm font-bold text-[#142B4A] sm:text-base">
+                            Order #{order.id}
                           </h3>
-
-                          <p className="mt-1 text-xs text-gray-400">
-                            Order ID: {order.id}
+                          <p className="mt-1 text-xs text-gray-500">
+                            {order.documentCount} {order.documentCount === 1 ? "document" : "documents"}
+                            <span className="mx-1.5 text-gray-300">·</span>
+                            {formatFileTypes(order.mimeTypes)}
                           </p>
-                        </div>
                       </div>
-
                       <span
-                        className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold ${statusClasses}`}
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold ${statusClasses}`}
                       >
-                        {order.status === "Completed" ? (
-                          <CheckCircle2 size={14} />
-                        ) : (
-                          <Clock3 size={14} />
-                        )}
-
+                          {order.status === "Completed" ? <CheckCircle2 size={13} /> : <Clock3 size={13} />}
                         {order.status}
                       </span>
                     </div>
 
-                    <div className="mt-6 grid grid-cols-1 gap-x-4 gap-y-5 border-t border-gray-100 pt-5 min-[420px]:grid-cols-2 sm:grid-cols-4">
-                      <div>
-                        <p className="text-xs text-gray-400">
-                          Printing Shop
-                        </p>
-
-                        <p className="mt-1 text-sm font-semibold text-gray-700">
-                          {order.shop}
-                        </p>
-                      </div>
-
-                      <div>
-                        <p className="text-xs text-gray-400">
-                          Pages / Copies
-                        </p>
-
-                        <p className="mt-1 text-sm font-semibold text-gray-700">
-                          {order.pages} / {order.copies}
-                        </p>
-                      </div>
-
-                      <div>
-                        <p className="text-xs text-gray-400">
-                          Order Amount (MRP)
-                        </p>
-
-                        <p className="mt-1 text-sm font-bold text-[#142B4A]">
-                          ₹{order.amount.toFixed(2)}
-                        </p>
-                      </div>
-
-                      <div>
-                        <p className="text-xs text-gray-400">
-                          Order Date
-                        </p>
-
-                        <p className="mt-1 text-sm font-semibold text-gray-700">
-                          {order.date}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Only active pending orders show an OTP. */}
-                    <div className="mt-5 flex flex-col justify-between gap-3 rounded-xl bg-[#F8FAFC] p-4 sm:flex-row sm:items-center">
-                      <div>
-                        <p className="text-xs font-semibold text-gray-500">
-                          {canShowOtp
-                            ? "Collection OTP"
-                            : "Collection verification"}
-                        </p>
-
-                        {canShowOtp ? (
-                          <div className="mt-2 flex gap-2">
-                            {order.otp.split("").map((digit, index) => (
-                              <span
-                                key={index}
-                                className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#142B4A] text-sm font-bold text-white"
-                              >
-                                {digit}
-                              </span>
-                            ))}
+                    <dl className="mt-4 grid grid-cols-2 gap-x-3 gap-y-3 border-t border-gray-100 pt-3 sm:grid-cols-5">
+                        {([
+                          ["Printing shop", order.shop],
+                          ["Total pages", String(order.pages)],
+                          ["Copies", String(order.copies)],
+                          ["Total amount", `₹${order.amount.toFixed(2)}`],
+                          ["Order date", formatUtcDateTime(order.createdAt)],
+                        ] as const).map(([label, value]) => (
+                          <div key={label} className="min-w-0">
+                            <dt className="text-xs text-gray-500">{label}</dt>
+                            <dd className="mt-0.5 truncate text-xs font-semibold text-gray-700" title={value}>
+                              {value}
+                            </dd>
                           </div>
-                        ) : (
-                          <p className="mt-2 text-sm font-semibold text-gray-500">
-                            {order.status === "Completed"
-                              ? "Order completed"
-                              : order.status === "Rejected"
-                                ? "Order rejected"
-                                : "OTP unavailable"}
+                        ))}
+                    </dl>
+
+                    <div className="mt-3 flex flex-col gap-3 rounded-xl bg-gray-50 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+                        {order.status === "Pending" && (
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-orange-700">
+                              Awaiting shop processing
+                            </p>
+                            {canShowOtp ? (
+                              <p className="mt-0.5 text-xs text-gray-500">
+                                Show this OTP at the printing shop.
+                              </p>
+                            ) : (
+                              <p className="mt-0.5 text-xs text-gray-500">
+                                Collection OTP is not available for this order.
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        {order.status === "Pending" && canShowOtp && (
+                          <div className="flex items-center gap-2 self-start sm:self-auto">
+                            <span className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 font-mono text-lg font-bold tracking-[0.2em] text-[#142B4A]">
+                              {order.otp}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void copyOrderOtp(order)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-xs font-semibold text-gray-600 hover:border-orange-200 hover:text-orange-700"
+                              aria-label={`Copy collection OTP for order ${order.id}`}
+                            >
+                              {copiedOtpOrderId === order.rawId ? <CheckCircle2 size={14} /> : <Copy size={14} />}
+                              {copiedOtpOrderId === order.rawId ? "Copied" : "Copy OTP"}
+                            </button>
+                          </div>
+                        )}
+
+                        {order.status === "Completed" && (
+                          <p className="flex items-center gap-2 text-xs font-medium text-green-700">
+                            <CheckCircle2 size={15} />
+                            Completed{order.completedAt
+                              ? ` on ${formatUtcDateTime(order.completedAt)}`
+                              : ""}
                           </p>
                         )}
-                      </div>
 
-                      <p className="text-xs leading-5 text-gray-400 sm:max-w-[180px] sm:text-right">
-                        {canShowOtp
-                          ? "Show this OTP to the printing shop when collecting your order."
-                          : order.status === "Completed"
-                            ? "This order has been completed."
-                            : order.status === "Rejected"
-                              ? "This order was rejected."
-                              : "This order is no longer available for collection."}
-                      </p>
+                        {order.status === "Rejected" && (
+                          <details className="min-w-0 text-xs">
+                            <summary className="cursor-pointer font-semibold text-red-700">
+                              View rejection reason
+                            </summary>
+                            <p className="mt-1 break-words text-gray-600">
+                              {order.rejectionReason || "No rejection reason was provided."}
+                              {order.rejectedAt && (
+                                <span className="mt-1 block text-gray-400">
+                                  {formatUtcDateTime(order.rejectedAt)}
+                                </span>
+                              )}
+                            </p>
+                          </details>
+                        )}
+
+                        {order.status === "Expired" && (
+                          <p className="text-xs text-gray-500">
+                            Expired{order.expiresAt
+                              ? ` on ${formatUtcDateTime(order.expiresAt)}`
+                              : ""}.
+                          </p>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => void viewOrderDetails(order.rawId)}
+                          disabled={detailLoading}
+                          className="shrink-0 self-start text-xs font-semibold text-[#F28C28] hover:underline disabled:opacity-50 sm:self-auto"
+                        >
+                          {detailLoading ? "Loading..." : "View Details"}
+                        </button>
                     </div>
-                    <button type="button" onClick={() => void viewOrderDetails(order.id)} className="mt-4 text-sm font-semibold text-[#F28C28] hover:underline">
-                      {detailLoading ? "Loading details..." : "View order details"}
-                    </button>
                   </article>
                 );
               })}
             </div>
           )}
 
-          {showAllOrders && orders.length > 0 && (
-            <div className="mt-5 rounded-xl bg-orange-50 p-4 text-center text-sm text-orange-700">
-              You are viewing your order history.
+          {showAllOrders && ordersFilter === "all" && !ordersSearch && orders.length > 0 && (
+            <div className="mt-4 text-center text-xs text-gray-500">
+              Showing all your order history.
             </div>
           )}
         </section>
 
+        {/* ORDER DETAILS MODAL */}
         {detailOrder && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/40 px-4">
-            <div className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xl font-bold text-[#142B4A]">Order details</h2>
-                <button type="button" onClick={() => setDetailOrder(null)} className="text-gray-400"><X size={20} /></button>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/40 p-3 sm:p-5">
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="student-order-details-title"
+              className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white p-5 shadow-xl sm:p-6"
+            >
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h2 id="student-order-details-title" className="text-lg font-bold text-[#142B4A]">
+                    Order details
+                  </h2>
+                  <p className="mt-1 text-sm text-gray-500">
+                    {formatOrderId(String(detailOrder.order.id))} · {String(detailOrder.order.shop_name)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDetailOrder(null);
+                  }}
+                  className="rounded-lg p-2 text-gray-400 hover:bg-gray-100"
+                  aria-label="Close order details"
+                >
+                  <X size={20} />
+                </button>
               </div>
-              <p className="mt-2 text-sm text-gray-500">Order PM-{String(detailOrder.order.id)} · {String(detailOrder.order.shop_name)}</p>
-              <div className="mt-5 space-y-3">
-                {detailOrder.documents.map((document) => (
-                  <div key={String(document.id)} className="rounded-xl border border-gray-100 p-4">
-                    <p className="font-semibold text-gray-800">{String(document.file_name)}</p>
-                    <p className="mt-1 text-xs text-gray-500">{String(document.pages)} pages · {String(document.dimensions)} · ₹{String(document.price)}</p>
-                    <p className="mt-2 text-xs text-gray-500">Settings: {String(document.settings_json)}</p>
-                  </div>
-                ))}
+
+              <div className="mt-4 space-y-3">
+                {detailOrder.documents.length === 0 ? (
+                  <p className="rounded-xl bg-gray-50 p-4 text-sm text-gray-500">
+                    No document details are available for this order.
+                  </p>
+                ) : detailOrder.documents.map((document) => {
+                  const settings = parsePrintSettings(document.settings_json);
+                  return (
+                    <article
+                      key={String(document.id)}
+                      className="rounded-xl border border-gray-200 p-4"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <h3 className="break-all text-sm font-semibold text-gray-900">
+                            {String(document.file_name || "Document")}
+                          </h3>
+                          <p className="mt-1 text-xs text-gray-500">
+                            {formatFileTypes(String(document.mime_type || ""))} · {String(document.pages || 0)} pages · {String(document.dimensions || "Size unavailable")}
+                          </p>
+                        </div>
+                        <p className="shrink-0 text-sm font-bold text-[#142B4A]">
+                          ₹{Number(document.price || 0).toFixed(2)}
+                        </p>
+                      </div>
+
+                      <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 border-t border-gray-100 pt-3 sm:grid-cols-3">
+                        {([
+                          ["Copies", settings?.copies],
+                          ["Colour mode", settings?.color],
+                          ["Paper size", settings?.paperSize],
+                          ["Orientation", settings?.orientation],
+                          ["Sides", settings?.sides],
+                          ["Binding", settings?.binding],
+                          ["Print quality", settings?.quality],
+                          ["Page range", settings?.pageRange === "Custom pages"
+                            ? settings.customPageRange
+                            : settings?.pageRange],
+                        ] as const).map(([label, value]) => (
+                          <div key={label}>
+                            <dt className="text-xs text-gray-500">{label}</dt>
+                            <dd className="mt-0.5 text-xs font-medium text-gray-700">
+                              {value === undefined || value === null || value === ""
+                                ? "Not specified"
+                                : String(value)}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </article>
+                  );
+                })}
               </div>
-            </div>
+
+              <div className="mt-4 flex items-center justify-between rounded-xl bg-[#F8FAFC] px-4 py-3">
+                <span className="text-sm font-semibold text-gray-600">Order total</span>
+                <span className="text-base font-bold text-[#142B4A]">
+                  ₹{Number(detailOrder.order.total_amount || 0).toFixed(2)}
+                </span>
+              </div>
+            </section>
           </div>
         )}
 
@@ -2267,8 +3201,8 @@ export default function StudentDashboard() {
               </p>
 
               <p className="mt-2 max-w-xs text-sm leading-6 text-gray-500">
-                Print Anytime. Collect Instantly. Simple, reliable printing
-                for students and busy teams.
+                Print Anytime. Collect Instantly. Simple, reliable
+                printing for students and busy teams.
               </p>
             </div>
 
@@ -2278,7 +3212,10 @@ export default function StudentDashboard() {
               </h2>
 
               <nav className="mt-3 flex flex-col items-start gap-2 text-sm text-gray-500">
-                <Link className="hover:text-[#F28C28]" href="/about">
+                <Link
+                  className="hover:text-[#F28C28]"
+                  href="/about"
+                >
                   About PrintMitra
                 </Link>
 
@@ -2289,11 +3226,17 @@ export default function StudentDashboard() {
                   How it works
                 </Link>
 
-                <Link className="hover:text-[#F28C28]" href="/privacy">
+                <Link
+                  className="hover:text-[#F28C28]"
+                  href="/privacy"
+                >
                   Privacy policy
                 </Link>
 
-                <Link className="hover:text-[#F28C28]" href="/terms">
+                <Link
+                  className="hover:text-[#F28C28]"
+                  href="/terms"
+                >
                   Terms &amp; conditions
                 </Link>
               </nav>
@@ -2305,11 +3248,17 @@ export default function StudentDashboard() {
               </h2>
 
               <nav className="mt-3 flex flex-col items-start gap-2 text-sm text-gray-500">
-                <Link className="hover:text-[#F28C28]" href="/help">
+                <Link
+                  className="hover:text-[#F28C28]"
+                  href="/help"
+                >
                   Help center
                 </Link>
 
-                <Link className="hover:text-[#F28C28]" href="/contact">
+                <Link
+                  className="hover:text-[#F28C28]"
+                  href="/contact"
+                >
                   Customer service
                 </Link>
 
@@ -2320,17 +3269,67 @@ export default function StudentDashboard() {
                   Email support
                 </a>
               </nav>
+
               {user && (
                 <div className="mt-4">
-                  <button type="button" onClick={() => setComplaintOpen((open) => !open)} className="text-sm font-semibold text-[#F28C28] hover:underline">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setComplaintOpen((open) => !open)
+                    }
+                    className="text-sm font-semibold text-[#F28C28] hover:underline"
+                  >
                     Report an order problem
                   </button>
+
                   {complaintOpen && (
                     <div className="mt-3 w-full max-w-sm space-y-2">
-                      <input value={studentComplaint.subject} onChange={(event) => setStudentComplaint({ ...studentComplaint, subject: event.target.value })} placeholder="Complaint subject" className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm" />
-                      <input value={studentComplaint.order_id} onChange={(event) => setStudentComplaint({ ...studentComplaint, order_id: event.target.value })} placeholder="Order ID (optional)" className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm" />
-                      <textarea value={studentComplaint.description} onChange={(event) => setStudentComplaint({ ...studentComplaint, description: event.target.value })} placeholder="Describe the problem" rows={3} className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm" />
-                      <button type="button" onClick={() => void submitStudentComplaint()} className="rounded-lg bg-[#142B4A] px-3 py-2 text-xs font-semibold text-white">Submit complaint</button>
+                      <input
+                        value={studentComplaint.subject}
+                        onChange={(event) =>
+                          setStudentComplaint({
+                            ...studentComplaint,
+                            subject: event.target.value,
+                          })
+                        }
+                        placeholder="Complaint subject"
+                        className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm"
+                      />
+
+                      <input
+                        value={studentComplaint.order_id}
+                        onChange={(event) =>
+                          setStudentComplaint({
+                            ...studentComplaint,
+                            order_id: event.target.value,
+                          })
+                        }
+                        placeholder="Order ID (optional)"
+                        className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm"
+                      />
+
+                      <textarea
+                        value={studentComplaint.description}
+                        onChange={(event) =>
+                          setStudentComplaint({
+                            ...studentComplaint,
+                            description: event.target.value,
+                          })
+                        }
+                        placeholder="Describe the problem"
+                        rows={3}
+                        className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm"
+                      />
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void submitStudentComplaint()
+                        }
+                        className="rounded-lg bg-[#142B4A] px-3 py-2 text-xs font-semibold text-white"
+                      >
+                        Submit complaint
+                      </button>
                     </div>
                   )}
                 </div>
@@ -2338,21 +3337,31 @@ export default function StudentDashboard() {
             </div>
 
             <div>
-              <h2 className="text-sm font-bold text-[#142B4A]">Portals</h2>
+              <h2 className="text-sm font-bold text-[#142B4A]">
+                Portals
+              </h2>
 
               <nav className="mt-3 flex flex-col items-start gap-2 text-sm text-gray-500">
-                <Link className="hover:text-[#F28C28]" href="/shopkeeper/login">
+                <Link
+                  className="hover:text-[#F28C28]"
+                  href="/shopkeeper/login"
+                >
                   Shopkeeper login
                 </Link>
 
-                <Link className="hover:text-[#F28C28]" href="/admin/login">
+                <Link
+                  className="hover:text-[#F28C28]"
+                  href="/admin/login"
+                >
                   Admin login
                 </Link>
               </nav>
             </div>
 
             <div className="sm:col-span-2 xl:col-span-4">
-              <h2 className="text-sm font-bold text-[#142B4A]">Follow us</h2>
+              <h2 className="text-sm font-bold text-[#142B4A]">
+                Follow us
+              </h2>
 
               <nav className="mt-3 flex flex-wrap items-start gap-x-5 gap-y-2 text-sm text-gray-500">
                 <a

@@ -34,30 +34,26 @@ export async function GET() {
        ORDER BY s.name ASC`
     );
 
-    return NextResponse.json(
-      {
-        success: true,
-        data: {
-          shops: rows.map((shop) => ({
-            id: String(shop.id),
-            name: shop.name,
-            address: shop.address,
-            imageUrl: shop.image_url,
-            isActive: Boolean(shop.is_active),
-            isOpen: Boolean(shop.is_open),
-            prices: shop.black_white_price === null ? null : {
-              blackWhite: Number(shop.black_white_price),
-              colour: Number(shop.colour_price),
-              premiumFee: Number(shop.premium_fee),
-              spiralBindingFee: Number(shop.spiral_binding_fee),
-              staplingFee: Number(shop.stapling_fee),
-              a3Multiplier: Number(shop.a3_multiplier),
-              doubleSidedMultiplier: Number(shop.double_sided_multiplier),
-              updatedAt: shop.prices_updated_at,
-            },
-          })),
-        },
+    const shops = rows.map((shop) => ({
+      id: String(shop.id),
+      name: shop.name,
+      address: shop.address,
+      imageUrl: shop.image_url,
+      isActive: Boolean(shop.is_active),
+      isOpen: Boolean(shop.is_open),
+      prices: shop.black_white_price === null ? null : {
+        blackWhite: Number(shop.black_white_price),
+        colour: Number(shop.colour_price),
+        premiumFee: Number(shop.premium_fee),
+        spiralBindingFee: Number(shop.spiral_binding_fee),
+        staplingFee: Number(shop.stapling_fee),
+        a3Multiplier: Number(shop.a3_multiplier),
+        doubleSidedMultiplier: Number(shop.double_sided_multiplier),
+        updatedAt: shop.prices_updated_at,
       },
+    }));
+    return NextResponse.json(
+      { success: true, data: { shops } },
       { headers: { "Cache-Control": "no-store, max-age=0" } }
     );
   } catch (error) {

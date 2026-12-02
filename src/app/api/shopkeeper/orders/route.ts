@@ -5,6 +5,7 @@ import type { RowDataPacket } from "mysql2";
 
 type OrderRow = RowDataPacket & {
   id: number | string;
+  otp: string;
   document: string | null;
   document_ids: string | null;
   student_name: string | null;
@@ -31,7 +32,13 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const requestedStatus = url.searchParams.get("status") || "";
     const status = allowedStatuses.has(requestedStatus) ? requestedStatus : "";
-    const search = (url.searchParams.get("search") || "").trim().slice(0, 100);
+    const search = (url.searchParams.get("search") || "").trim();
+    if (search.length > 4 || (search && !/^\d+$/.test(search))) {
+      return NextResponse.json(
+        { error: "Search using up to four OTP digits." },
+        { status: 400 }
+      );
+    }
     const requestedPage = Number(url.searchParams.get("page") || "1");
     const page = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
     const pageSize = 20;
@@ -45,10 +52,8 @@ export async function GET(request: Request) {
     }
 
     if (search) {
-      conditions.push(
-        "(CAST(o.id AS CHAR) = ? OR o.otp = ? OR d.file_name LIKE ? OR u.name LIKE ? OR u.email LIKE ?)"
-      );
-      values.push(search, search, `%${search}%`, `%${search}%`, `%${search}%`);
+      conditions.push("o.otp LIKE ?");
+      values.push(`%${search}%`);
     }
 
     const whereClause = conditions.join(" AND ");
@@ -57,7 +62,7 @@ export async function GET(request: Request) {
     await database.execute(
       `UPDATE print_orders
        SET status = 'Expired'
-       WHERE shop_id = ? AND status = 'Pending' AND expires_at <= NOW()`,
+       WHERE shop_id = ? AND status = 'Pending' AND expires_at <= UTC_TIMESTAMP()`,
       [shopkeeper.shopId]
     );
 
@@ -73,6 +78,7 @@ export async function GET(request: Request) {
     const [orders] = await database.execute<OrderRow[]>(
       `SELECT
          o.id,
+         o.otp,
          GROUP_CONCAT(d.file_name ORDER BY d.id SEPARATOR ', ') AS document,
          GROUP_CONCAT(d.id ORDER BY d.id SEPARATOR ',') AS document_ids,
          u.name AS student_name,
@@ -99,7 +105,7 @@ export async function GET(request: Request) {
        LEFT JOIN print_documents d ON d.order_id = o.id
        LEFT JOIN users u ON u.id = o.user_id
        WHERE ${whereClause}
-       GROUP BY o.id, u.name, u.email, o.created_at, o.total_amount,
+       GROUP BY o.id, o.otp, u.name, u.email, o.created_at, o.total_amount,
                 o.status, o.expires_at, o.rejection_reason
        ORDER BY o.created_at DESC
        LIMIT ? OFFSET ?`,

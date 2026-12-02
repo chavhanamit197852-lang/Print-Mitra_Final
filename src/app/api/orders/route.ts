@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { randomInt } from "node:crypto";
 import { auth } from "@/auth";
 import { getDatabase } from "@/lib/db";
+import { getMaxDocumentsPerOrder, getMaxUploadSizeBytes } from "@/lib/document-validation";
 import { createNotificationSafely } from "@/lib/notifications";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 
@@ -14,6 +15,10 @@ type ShopRow = RowDataPacket & {
 type PricingRow = RowDataPacket & {
   black_white_price: number | string;
   colour_price: number | string;
+  a4_black_white_price: number | string;
+  a4_colour_price: number | string;
+  a3_black_white_price: number | string;
+  a3_colour_price: number | string;
   premium_fee: number | string;
   spiral_binding_fee: number | string;
   stapling_fee: number | string;
@@ -57,12 +62,13 @@ type StoredDocumentRow = RowDataPacket & {
 
 const ALLOWED_MIME_TYPES = new Set([
   "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "image/jpeg",
   "image/png",
 ]);
 
-const MAX_FILE_SIZE = 15 * 1024 * 1024;
-const MAX_DOCUMENTS = 10;
+const MAX_TOTAL_UPLOAD_SIZE = getMaxUploadSizeBytes();
+const MAX_DOCUMENTS = getMaxDocumentsPerOrder();
 const MAX_COPIES = 100;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -157,15 +163,11 @@ function calculateDocumentPrice(
     );
   }
 
-  const baseRate =
-    settings.color === "Colour"
-      ? Number(pricing.colour_price)
-      : Number(pricing.black_white_price);
+  const baseRate = settings.paperSize === "A3"
+    ? (settings.color === "Colour" ? Number(pricing.a3_colour_price) : Number(pricing.a3_black_white_price))
+    : (settings.color === "Colour" ? Number(pricing.a4_colour_price) : Number(pricing.a4_black_white_price));
 
-  const paperMultiplier =
-    settings.paperSize === "A3"
-      ? Number(pricing.a3_multiplier)
-      : 1;
+  const paperMultiplier = 1;
 
   const sidesMultiplier =
     settings.sides === "Double-sided"
@@ -235,7 +237,13 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
+      // DEBUG: Check how many documents the API receives
+console.log(
+  "API document count:",
+  Array.isArray(documents) ? documents.length : "Not an array"
+);
 
+console.log("API maximum allowed:", MAX_DOCUMENTS);
     if (
       !Array.isArray(documents) ||
       documents.length === 0 ||
@@ -254,6 +262,7 @@ export async function POST(request: NextRequest) {
     };
 
     let totalAmount = 0;
+    let requestedTotalBytes = 0;
 
     for (const document of orderRequest.documents) {
       if (!isRecord(document)) {
@@ -271,7 +280,7 @@ export async function POST(request: NextRequest) {
         !ALLOWED_MIME_TYPES.has(document.mimeType) ||
         !Number.isInteger(document.sizeBytes) ||
         Number(document.sizeBytes) < 1 ||
-        Number(document.sizeBytes) > MAX_FILE_SIZE ||
+        Number(document.sizeBytes) > MAX_TOTAL_UPLOAD_SIZE ||
         !Number.isInteger(document.pages) ||
         Number(document.pages) < 1 ||
         Number(document.pages) > 10000 ||
@@ -288,7 +297,44 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         );
       }
+
+      requestedTotalBytes += Number(document.sizeBytes);
+      if (requestedTotalBytes > MAX_TOTAL_UPLOAD_SIZE) {
+        return NextResponse.json(
+          { error: `All documents in one order must total no more than ${Math.floor(MAX_TOTAL_UPLOAD_SIZE / (1024 * 1024))} MB.` },
+          { status: 413 }
+        );
+      }
     }
+
+
+    // Validate custom page ranges for EVERY document before
+    // opening a database transaction.
+    for (const document of orderRequest.documents) {
+      const selectedPages = getSelectedPageCount(
+        document.settings,
+        Number(document.pages)
+      );
+
+      if (selectedPages === null) {
+        const range =
+          document.settings.pageRange === "Custom pages"
+            ? document.settings.customPageRange || "(empty)"
+            : "All pages";
+
+        return NextResponse.json(
+          {
+            error:
+              `Invalid page range "${range}" for "${document.fileName}". ` +
+              `This document has ${document.pages} pages. ` +
+              `Please select pages between 1 and ${document.pages}, ` +
+              `or choose All pages.`
+          },
+          { status: 400 }
+        );
+      }
+    }
+
 
     // 3. Get a database connection and start a transaction.
     const database = getDatabase();
@@ -325,6 +371,10 @@ export async function POST(request: NextRequest) {
       `SELECT
          black_white_price,
          colour_price,
+         a4_black_white_price,
+         a4_colour_price,
+         a3_black_white_price,
+         a3_colour_price,
          premium_fee,
          spiral_binding_fee,
          stapling_fee,
@@ -368,7 +418,7 @@ export async function POST(request: NextRequest) {
          FROM document_storage
          WHERE user_id = ?
            AND status = 'Uploaded'
-           AND expires_at > NOW()
+           AND expires_at > UTC_TIMESTAMP()
            AND id IN (${placeholders})
          FOR UPDATE`,
         [session.user.id, ...storageIds]
@@ -384,6 +434,38 @@ export async function POST(request: NextRequest) {
 
       for (const storedDocument of storageRows) {
         storedDocuments.set(storedDocument.id, storedDocument);
+      }
+
+      for (const document of orderRequest.documents) {
+        if (!document.storageId) continue;
+        const stored = storedDocuments.get(document.storageId);
+        if (
+          !stored ||
+          stored.original_name !== document.fileName ||
+          stored.mime_type !== document.mimeType ||
+          Number(stored.size_bytes) !== Number(document.sizeBytes)
+        ) {
+          await connection.rollback();
+          return NextResponse.json(
+            { error: "Uploaded document details do not match the stored file. Please upload the document again." },
+            { status: 409 }
+          );
+        }
+      }
+
+      const storedTotalBytes = orderRequest.documents.reduce((total, document) => {
+        const stored = document.storageId
+          ? storedDocuments.get(document.storageId)
+          : undefined;
+        return total + Number(stored?.size_bytes ?? document.sizeBytes);
+      }, 0);
+
+      if (storedTotalBytes > MAX_TOTAL_UPLOAD_SIZE) {
+        await connection.rollback();
+        return NextResponse.json(
+          { error: `All documents in one order must total no more than ${Math.floor(MAX_TOTAL_UPLOAD_SIZE / (1024 * 1024))} MB.` },
+          { status: 413 }
+        );
       }
     }
 
@@ -427,7 +509,7 @@ export async function POST(request: NextRequest) {
          expires_at
        )
        VALUES (?, ?, ?, ?, ?, 'Pending',
-               DATE_ADD(NOW(), INTERVAL 24 HOUR))`,
+               DATE_ADD(UTC_TIMESTAMP(), INTERVAL 24 HOUR))`,
       [
         session.user.id,
         shop.id,

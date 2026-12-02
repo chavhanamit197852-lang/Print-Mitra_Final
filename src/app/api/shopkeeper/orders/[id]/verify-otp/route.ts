@@ -2,12 +2,10 @@ import { NextResponse } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { getDatabase } from "@/lib/db";
 import { getShopkeeperSession } from "@/lib/shopkeeper-auth";
-import { createNotificationSafely } from "@/lib/notifications";
 import type { RowDataPacket, ResultSetHeader } from "mysql2";
 
 type OrderRow = RowDataPacket & {
   id: number | string;
-  user_id: number | string;
   otp: string;
   status: "Pending" | "Completed" | "Rejected" | "Expired";
   expires_at: Date | string;
@@ -55,7 +53,7 @@ export async function POST(
     await connection.beginTransaction();
 
     const [rows] = await connection.execute<OrderRow[]>(
-      `SELECT id, user_id, otp, status, expires_at, otp_attempts, otp_locked_until
+      `SELECT id, otp, status, expires_at, otp_attempts, otp_locked_until
        FROM print_orders
        WHERE id = ? AND shop_id = ?
        LIMIT 1
@@ -124,27 +122,17 @@ export async function POST(
 
     await connection.execute(
       `UPDATE print_orders
-       SET status = 'Completed',
-           completed_at = NOW(),
-           completed_by = ?,
-           otp_locked_until = NULL
+       SET otp_locked_until = NULL
        WHERE id = ? AND shop_id = ? AND status = 'Pending'`,
-      [shopkeeper.id, id, shopkeeper.shopId]
+      [id, shopkeeper.shopId]
     );
     await connection.commit();
-    await createNotificationSafely({
-      userId: order.user_id,
-      orderId: id,
-      type: "order_completed",
-      title: "Print order completed",
-      message: "Your print order has been marked as completed. Thank you for using PrintMitra.",
-    });
 
     return NextResponse.json({
       success: true,
-      message: "Order marked as completed.",
+      message: "OTP verified. Print the documents, then confirm completion from the order details.",
       orderId: id,
-      status: "Completed",
+      status: "Pending",
     });
   } catch (error) {
     if (connection) {

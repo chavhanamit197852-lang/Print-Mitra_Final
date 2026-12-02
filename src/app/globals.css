@@ -1,12 +1,33 @@
 
 @import "tailwindcss";
 
+@theme {
+  --font-sans: Arial, Helvetica, sans-serif;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.25rem;
+  --text-2xl: 1.5rem;
+  --text-3xl: 1.875rem;
+  --text-4xl: 2rem;
+}
+
 :root {
   --primary: #142b4a;
   --accent: #f28c28;
   --success: #15803d;
   --background: #eef4f1;
   --foreground: #172033;
+  --pm-page-title: clamp(1.75rem, 2.5vw, 2rem);
+  --pm-section-title: clamp(1.25rem, 2vw, 1.5rem);
+  --pm-card-title: clamp(1rem, 1.5vw, 1.125rem);
+  --pm-body: 1rem;
+  --pm-secondary: 0.875rem;
+  --pm-metadata: 0.8125rem;
+  --pm-control: 0.875rem;
+  --pm-border-radius: 0.875rem;
+  --pm-card-shadow: 0 1px 3px rgb(20 43 74 / 8%);
 }
 
 * {
@@ -15,14 +36,95 @@
 
 html {
   scroll-behavior: smooth;
+  font-family: var(--font-sans);
+  font-size: 16px;
 }
 
 body {
   margin: 0;
+  min-height: 100vh;
+  width: 100%;
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
-  overflow-x: hidden;
+  font-family: var(--font-sans);
+  font-size: var(--pm-body);
+  line-height: 1.5;
+  overflow-x: clip;
+}
+
+h1,
+.pm-page-title {
+  font-size: var(--pm-page-title);
+  line-height: 1.2;
+}
+
+h2,
+.pm-section-title {
+  font-size: var(--pm-section-title);
+  line-height: 1.3;
+}
+
+h3,
+.pm-card-title {
+  font-size: var(--pm-card-title);
+  line-height: 1.35;
+}
+
+.pm-body {
+  font-size: var(--pm-body);
+  line-height: 1.5;
+}
+
+.pm-secondary {
+  font-size: var(--pm-secondary);
+  line-height: 1.45;
+}
+
+.pm-metadata {
+  font-size: var(--pm-metadata);
+  line-height: 1.4;
+}
+
+.pm-form-label,
+label {
+  font-size: var(--pm-control);
+}
+
+.pm-control {
+  font-size: var(--pm-control);
+}
+
+.pm-table,
+table,
+th,
+td {
+  font-size: var(--pm-control);
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: var(--pm-control);
+}
+
+button {
+  min-height: 2.5rem;
+}
+
+input,
+select,
+textarea {
+  max-width: 100%;
+}
+
+.text-gray-400 {
+  color: #667085 !important;
+}
+
+.text-gray-500 {
+  color: #596579 !important;
 }
 
 button, a {
@@ -48,4 +150,21 @@ button, a {
   width: 60px;
   height: 60px;
   object-fit: contain;
+}
+
+@media (max-width: 480px) {
+  .navbar {
+    min-height: 64px;
+    height: auto;
+    padding: 0 12px;
+  }
+
+  .logo-container {
+    margin-left: 0;
+  }
+
+  .logo {
+    width: 52px;
+    height: 52px;
+  }
 }

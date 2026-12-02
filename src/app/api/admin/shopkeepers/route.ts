@@ -21,6 +21,7 @@ export async function POST(request: Request) {
   const admin = await getAdminSession();
   if (!admin) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
 
+  let connection;
   try {
     const body = await request.json();
     const name = typeof body?.name === "string" ? body.name.trim() : "";
@@ -28,30 +29,56 @@ export async function POST(request: Request) {
     const password = typeof body?.password === "string" ? body.password : "";
     const shopId = Number(body?.shop_id);
     if (!name || name.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
-        !Number.isInteger(shopId) || !password) {
+        email.length > 320 || !Number.isInteger(shopId) || password.length < 12 || password.length > 128) {
       return NextResponse.json({ error: "Provide a valid name, email, shop, and password." }, { status: 400 });
     }
 
     const passwordHash = await hashShopkeeperPassword(password);
     const database = getDatabase();
-    await assertRoleEmailAvailable(email, "shopkeeper", database);
-    const [shopRows] = await database.execute<RowDataPacket[]>(
-      "SELECT id FROM shops WHERE id = ? AND is_active = 1 LIMIT 1",
+    connection = await database.getConnection();
+    await connection.beginTransaction();
+    const [shopRows] = await connection.execute<RowDataPacket[]>(
+      "SELECT id FROM shops WHERE id = ? FOR UPDATE",
       [shopId]
     );
-    if (!shopRows.length) return NextResponse.json({ error: "Select an active shop." }, { status: 400 });
-    const [result] = await database.execute(
+    if (!shopRows.length) {
+      await connection.rollback();
+      return NextResponse.json({ error: "Select an existing shop." }, { status: 400 });
+    }
+
+    const [ownerRows] = await connection.execute<RowDataPacket[]>(
+      "SELECT id FROM shopkeeper_accounts WHERE shop_id = ? LIMIT 1 FOR UPDATE",
+      [shopId]
+    );
+    if (ownerRows.length) {
+      await connection.rollback();
+      return NextResponse.json({ error: "This shop already has an owner account." }, { status: 409 });
+    }
+
+    await assertRoleEmailAvailable(email, "shopkeeper", connection);
+    const [result] = await connection.execute(
       `INSERT INTO shopkeeper_accounts
        (shop_id, name, email, password_hash, is_active, approval_status)
        VALUES (?, ?, ?, ?, 1, 'Approved')`,
       [shopId, name, email, passwordHash]
     );
     const id = "insertId" in result ? String(result.insertId) : "";
+    if (!id) throw new Error("Could not retrieve the new shopkeeper ID.");
+    await connection.commit();
     await writeAdminAudit(admin.id, "shopkeeper_created", "shopkeeper", id);
     return NextResponse.json({ success: true, id }, { status: 201 });
   } catch (error) {
+    if (connection) {
+      try {
+        await connection.rollback();
+      } catch (rollbackError) {
+        console.error("Shopkeeper creation rollback failed:", rollbackError);
+      }
+    }
     console.error("Admin shopkeeper creation failed:", error);
     return NextResponse.json({ error: "Could not create shopkeeper. Check the email and shop." }, { status: 409 });
+  } finally {
+    connection?.release();
   }
 }
 

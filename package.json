@@ -12,6 +12,7 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "framer-motion": "^14.11.1",
     "lucide-react": "^1.69.0",
     "mysql2": "^3.14.4",
     "next": "16.4.5",

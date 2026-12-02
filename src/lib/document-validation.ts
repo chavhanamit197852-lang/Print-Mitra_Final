@@ -1,16 +1,22 @@
 export const ALLOWED_DOCUMENT_TYPES = {
   "application/pdf": [".pdf"],
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
   "image/jpeg": [".jpg", ".jpeg"],
   "image/png": [".png"],
 } as const;
 
-const DEFAULT_MAX_UPLOAD_SIZE = 15 * 1024 * 1024;
+const DEFAULT_MAX_TOTAL_UPLOAD_SIZE = 100 * 1024 * 1024;
 
+/**
+ * Maximum combined size, in bytes, for all documents in one print order.
+ * MAX_UPLOAD_SIZE_BYTES is retained as the environment-variable name for
+ * compatibility, but it now represents the combined order limit.
+ */
 export function getMaxUploadSizeBytes(): number {
   const configured = Number(process.env.MAX_UPLOAD_SIZE_BYTES);
 
-  if (!Number.isInteger(configured) || configured < 1) {
-    return DEFAULT_MAX_UPLOAD_SIZE;
+  if (!Number.isSafeInteger(configured) || configured < 1) {
+    return DEFAULT_MAX_TOTAL_UPLOAD_SIZE;
   }
 
   return configured;
@@ -48,7 +54,19 @@ export function hasValidFileSignature(
   bytes: Uint8Array
 ): boolean {
   if (mimeType === "application/pdf") {
-    return new TextDecoder().decode(bytes.slice(0, 5)) === "%PDF-";
+    return bytes.length >= 5 && new TextDecoder().decode(bytes.slice(0, 5)) === "%PDF-";
+  }
+
+  if (mimeType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
+    // DOCX is an Open XML ZIP package. This checks its ZIP signature;
+    // it is not a full semantic validation of the DOCX package contents.
+    return (
+      bytes.length >= 4 &&
+      bytes[0] === 0x50 &&
+      bytes[1] === 0x4b &&
+      bytes[2] === 0x03 &&
+      bytes[3] === 0x04
+    );
   }
 
   if (mimeType === "image/png") {
@@ -66,7 +84,12 @@ export function hasValidFileSignature(
   }
 
   if (mimeType === "image/jpeg") {
-    return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    return (
+      bytes.length >= 3 &&
+      bytes[0] === 0xff &&
+      bytes[1] === 0xd8 &&
+      bytes[2] === 0xff
+    );
   }
 
   return false;

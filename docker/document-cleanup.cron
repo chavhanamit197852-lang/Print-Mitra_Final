@@ -1,0 +1,4 @@
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+TZ=Asia/Kolkata
+0 2 * * * su-exec node node /app/scripts/cleanup-documents.mjs --scheduled >>/proc/1/fd/1 2>>/proc/1/fd/2

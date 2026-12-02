@@ -9,7 +9,7 @@ export function getDatabase(): Pool {
 
     if (!MYSQL_HOST || !MYSQL_USER || !MYSQL_PASSWORD || !MYSQL_DATABASE) {
       throw new Error(
-        "Missing MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, or MYSQL_DATABASE environment variables. Create frontend/.env.local and restart Next.js."
+        "Missing MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, or MYSQL_DATABASE environment variables."
       );
     }
 
@@ -24,9 +24,16 @@ export function getDatabase(): Pool {
       user: MYSQL_USER,
       password: MYSQL_PASSWORD,
       database: MYSQL_DATABASE,
+      timezone: "Z",
       waitForConnections: true,
       connectionLimit: 10,
       namedPlaceholders: true,
+    });
+    pool.on("connection", (connection) => {
+      void connection.query("SET time_zone = '+00:00'").catch((error: unknown) => {
+        console.error("Could not set the MySQL session timezone to UTC:", error);
+        connection.destroy();
+      });
     });
   }
 

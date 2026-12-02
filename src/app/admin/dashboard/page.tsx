@@ -4,7 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
-import { Download, LogOut, RefreshCw } from "lucide-react";
+import { Download, Eye, ImageOff, LogOut, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { formatUtcDateTime } from "@/lib/date-format";
 
 type DashboardData = {
   students: number;
@@ -32,18 +33,88 @@ type AnalyticsData = {
   periods: { daily_revenue?: number | string; weekly_revenue?: number | string; monthly_revenue?: number | string };
 };
 
+type AdminShop = {
+  id: number | string;
+  name: string;
+  address: string | null;
+  image_url: string | null;
+  is_active: boolean | number | string;
+  is_open: boolean | number | string;
+  shopkeeper_id: number | string | null;
+  shopkeeper_name: string | null;
+  shopkeeper_email: string | null;
+  shopkeeper_active: boolean | number | string | null;
+  shopkeeper_status: string | null;
+  status: "Active" | "Suspended" | "Pending";
+  orders: number | string;
+};
+
+type CleanupSummary = {
+  considered: number;
+  deleted: number;
+  missing: number;
+  failed: number;
+};
+
+function isCleanupSummary(value: unknown): value is CleanupSummary {
+  if (!value || typeof value !== "object") return false;
+  const summary = value as Record<string, unknown>;
+  return ["considered", "deleted", "missing", "failed"].every(
+    (key) => Number.isInteger(summary[key]) && Number(summary[key]) >= 0
+  );
+}
+
+function getHttpUrl(value: string | null) {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
 function money(value: number) {
   return value.toLocaleString("en-IN", { style: "currency", currency: "INR" });
+}
+
+function ShopThumbnail({ url, name }: { url: string | null; name: string }) {
+  const [failed, setFailed] = useState(false);
+  const imageUrl = getHttpUrl(url);
+
+  if (!imageUrl || failed) {
+    return (
+      <div className="flex h-12 w-16 shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-gray-50 text-gray-400">
+        <ImageOff size={17} />
+      </div>
+    );
+  }
+
+  return (
+    <Image
+      src={imageUrl}
+      alt={`${name} shop`}
+      width={64}
+      height={48}
+      unoptimized
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className="h-12 w-16 shrink-0 rounded-lg border border-gray-200 bg-gray-50 object-cover"
+    />
+  );
 }
 
 function RecordTable({
   title,
   columns,
   rows,
+  minWidth = 700,
 }: {
   title: string;
   columns: string[];
   rows: React.ReactNode[][];
+  minWidth?: number;
 }) {
   return (
     <div>
@@ -52,7 +123,7 @@ function RecordTable({
         <p className="py-10 text-sm text-gray-500">No records found.</p>
       ) : (
         <div className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[700px] text-left text-sm">
+          <table className="w-full text-left text-sm" style={{ minWidth }}>
             <thead className="text-xs uppercase text-gray-400">
               <tr>{columns.map((column) => <th key={column} className="px-3 py-3">{column}</th>)}</tr>
             </thead>
@@ -84,6 +155,18 @@ export default function AdminDashboardPage() {
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [analyticsError, setAnalyticsError] = useState("");
   const [shopForm, setShopForm] = useState({ name: "", address: "", image_url: "", owner_name: "", owner_email: "", owner_password: "" });
+  const [shopFormOpen, setShopFormOpen] = useState(false);
+  const [shopCreating, setShopCreating] = useState(false);
+  const [shopSearch, setShopSearch] = useState("");
+  const [viewingShop, setViewingShop] = useState<AdminShop | null>(null);
+  const [editingShop, setEditingShop] = useState<AdminShop | null>(null);
+  const [shopEditForm, setShopEditForm] = useState({ name: "", address: "", image_url: "" });
+  const [ownerShop, setOwnerShop] = useState<AdminShop | null>(null);
+  const [ownerForm, setOwnerForm] = useState({ name: "", email: "", password: "" });
+  const [ownerCreating, setOwnerCreating] = useState(false);
+  const [cleanupRunning, setCleanupRunning] = useState(false);
+  const [cleanupMessage, setCleanupMessage] = useState("");
+  const [cleanupError, setCleanupError] = useState("");
 
   const load = useCallback(async () => {
     setError("");
@@ -103,9 +186,9 @@ export default function AdminDashboardPage() {
     }
   }, [router]);
 
-  const loadRecords = useCallback(async (nextTab: AdminTab) => {
+  const loadRecords = useCallback(async (nextTab: AdminTab, showLoading = true) => {
     if (nextTab === "overview") return;
-    setRecordLoading(true);
+    if (showLoading) setRecordLoading(true);
     setRecordError("");
     const endpoint: Record<Exclude<AdminTab, "overview">, string> = {
       shops: "/api/admin/shops",
@@ -132,18 +215,6 @@ export default function AdminDashboardPage() {
       }
       if (!response.ok) throw new Error(result.error || "Could not load records.");
       setRecords((previous) => ({ ...previous, [key[nextTab]]: result[key[nextTab]] || result.orders || [] }));
-      if (nextTab === "shops") {
-        const shopsResponse = await fetch("/api/admin/shops", { cache: "no-store" });
-        const shopsResult = await shopsResponse.json();
-        if (shopsResponse.ok) {
-          setRecords((previous) => ({ ...previous, shops: shopsResult.shops || [] }));
-        }
-        const shopkeepersResponse = await fetch("/api/admin/shopkeepers", { cache: "no-store" });
-        const shopkeepersResult = await shopkeepersResponse.json();
-        if (shopkeepersResponse.ok) {
-          setRecords((previous) => ({ ...previous, shopkeepers: shopkeepersResult.shopkeepers || [] }));
-        }
-      }
     } catch (err) {
       setRecordError(err instanceof Error ? err.message : "Could not load records.");
     } finally {
@@ -158,9 +229,9 @@ export default function AdminDashboardPage() {
     return () => window.clearTimeout(timer);
   }, [loadRecords, tab]);
 
-  async function updateRecord(endpoint: string, body: Record<string, unknown>, nextTab = tab) {
+  async function updateRecord(endpoint: string, body: Record<string, unknown>, nextTab = tab): Promise<boolean> {
     setRecordError("");
-    if (!window.confirm("Confirm this sensitive admin action?")) return;
+    if (!window.confirm("Confirm this sensitive admin action?")) return false;
     try {
       const response = await fetch(endpoint, {
         method: "PATCH",
@@ -171,41 +242,80 @@ export default function AdminDashboardPage() {
       if (!response.ok) throw new Error(result.error || "Update failed.");
       await loadRecords(nextTab);
       await load();
+      return true;
     } catch (err) {
       setRecordError(err instanceof Error ? err.message : "Update failed.");
+      return false;
     }
   }
 
-  async function createRecord(endpoint: string, body: Record<string, unknown>, nextTab: AdminTab) {
+  async function createShop() {
     setRecordError("");
+    setShopCreating(true);
     try {
-      const response = await fetch(endpoint, {
+      const response = await fetch("/api/admin/shops", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify({
+          ...shopForm,
+          name: shopForm.name.trim(),
+          address: shopForm.address.trim(),
+          image_url: shopForm.image_url.trim(),
+          owner_name: shopForm.owner_name.trim(),
+          owner_email: shopForm.owner_email.trim(),
+        }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Could not create record.");
-      await loadRecords(nextTab);
+      setShopForm({ name: "", address: "", image_url: "", owner_name: "", owner_email: "", owner_password: "" });
+      setShopFormOpen(false);
+      await loadRecords("shops");
       await load();
     } catch (err) {
-      setRecordError(err instanceof Error ? err.message : "Could not create record.");
+      setRecordError(err instanceof Error ? err.message : "Could not create shop.");
+    } finally {
+      setShopCreating(false);
     }
   }
 
-  function editShop(shop: Record<string, unknown>) {
-    const name = window.prompt("Shop name", String(shop.name || ""));
-    if (!name) return;
-    const address = window.prompt("Shop address", String(shop.address || "")) || "";
-    const imageUrl = window.prompt("Shop image URL", String(shop.image_url || "")) || "";
-    void updateRecord("/api/admin/shops", {
-      id: shop.id,
-      name,
-      address,
-      image_url: imageUrl,
-      is_active: Boolean(shop.is_active),
-      is_open: Boolean(shop.is_open),
+  async function saveShopEdit() {
+    if (!editingShop) return;
+    const updated = await updateRecord("/api/admin/shops", {
+      action: "edit",
+      id: editingShop.id,
+      name: shopEditForm.name.trim(),
+      address: shopEditForm.address.trim(),
+      image_url: shopEditForm.image_url.trim(),
     }, "shops");
+    if (updated) setEditingShop(null);
+  }
+
+  async function createOwnerForShop() {
+    if (!ownerShop) return;
+    setOwnerCreating(true);
+    setRecordError("");
+    try {
+      const response = await fetch("/api/admin/shopkeepers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          shop_id: ownerShop.id,
+          name: ownerForm.name.trim(),
+          email: ownerForm.email.trim(),
+          password: ownerForm.password,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not assign shopkeeper owner.");
+      setOwnerShop(null);
+      setOwnerForm({ name: "", email: "", password: "" });
+      await loadRecords("shops");
+      await load();
+    } catch (err) {
+      setRecordError(err instanceof Error ? err.message : "Could not assign shopkeeper owner.");
+    } finally {
+      setOwnerCreating(false);
+    }
   }
 
   useEffect(() => {
@@ -238,11 +348,72 @@ export default function AdminDashboardPage() {
     return () => window.clearTimeout(timer);
   }, [loadAnalytics, tab]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void load();
+      if (tab === "overview") void loadAnalytics();
+      else void loadRecords(tab, false);
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [load, loadAnalytics, loadRecords, tab]);
+
   async function logout() {
     await fetch("/api/admin/logout", { method: "POST" });
     router.replace("/admin/login");
     router.refresh();
   }
+
+  async function runDocumentCleanup() {
+    if (
+      !window.confirm(
+        "Remove expired document files? Active orders and print jobs will be protected, and order history will remain."
+      )
+    ) {
+      return;
+    }
+
+    setCleanupRunning(true);
+    setCleanupMessage("");
+    setCleanupError("");
+    try {
+      const response = await fetch("/api/admin/document-cleanup", {
+        method: "POST",
+      });
+      const result: unknown = await response.json();
+      if (response.status === 401) {
+        router.replace("/admin/login");
+        return;
+      }
+      if (!response.ok) {
+        const message =
+          result && typeof result === "object" && "error" in result
+            ? String(result.error)
+            : "Document cleanup failed.";
+        throw new Error(message);
+      }
+      const summary =
+        result && typeof result === "object" && "summary" in result
+          ? result.summary
+          : null;
+      if (!isCleanupSummary(summary)) {
+        throw new Error("The cleanup service returned an invalid result.");
+      }
+      setCleanupMessage(
+        `Checked ${summary.considered} documents: ${summary.deleted} deleted, ${summary.missing} already missing, ${summary.failed} failed and will be retried during the next cleanup.`
+      );
+    } catch (err) {
+      setCleanupError(err instanceof Error ? err.message : "Document cleanup failed.");
+    } finally {
+      setCleanupRunning(false);
+    }
+  }
+
+  const shopSearchTerm = shopSearch.trim().toLowerCase();
+  const shopRows = (records.shops || []) as AdminShop[];
+  const visibleShops = shopRows.filter((shop) =>
+    [shop.name, shop.address, shop.shopkeeper_name, shop.shopkeeper_email]
+      .some((value) => String(value || "").toLowerCase().includes(shopSearchTerm)),
+  );
 
   if (loading) return <main className="flex min-h-screen items-center justify-center bg-gray-50 text-gray-500">Loading admin dashboard...</main>;
 
@@ -287,8 +458,31 @@ export default function AdminDashboardPage() {
               ))}
             </nav>
             {tab === "overview" && <>
-            <h2 className="text-3xl font-bold text-gray-900">Platform overview</h2>
-            <p className="mt-2 text-sm text-gray-500">Live figures from the PrintMitra database.</p>
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+              <div>
+                <h2 className="text-3xl font-bold text-gray-900">Platform overview</h2>
+                <p className="mt-2 text-sm text-gray-500">Live figures from the PrintMitra database.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void runDocumentCleanup()}
+                disabled={cleanupRunning}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#F28C28] px-4 py-2.5 font-semibold text-white hover:bg-orange-600 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <Trash2 size={16} />
+                {cleanupRunning ? "Cleaning expired files..." : "Run document cleanup"}
+              </button>
+            </div>
+            {cleanupMessage && (
+              <p role="status" className="mt-3 rounded-xl bg-green-50 p-3 text-sm text-green-800">
+                {cleanupMessage}
+              </p>
+            )}
+            {cleanupError && (
+              <p role="alert" className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-700">
+                {cleanupError}
+              </p>
+            )}
             <section className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               {[
                 ["Students", data.students],
@@ -329,9 +523,9 @@ export default function AdminDashboardPage() {
                         const max = Math.max(...analytics.daily.map((entry) => Number(entry.orders)), 1);
                         const height = Math.max(8, (Number(day.orders) / max) * 100);
                         return <div key={String(day.date)} className="group flex h-full min-w-8 flex-1 flex-col items-center justify-end gap-2" title={`${day.date}: ${day.orders} orders`}>
-                          <span className="hidden text-[10px] text-gray-500 group-hover:block">{day.orders}</span>
+                          <span className="hidden text-xs text-gray-500 group-hover:block">{day.orders}</span>
                           <div className="w-full max-w-8 rounded-t-md bg-[#F28C28] transition hover:bg-[#142B4A]" style={{ height: `${height}%` }} />
-                          <span className="max-w-12 truncate text-[9px] text-gray-400">{String(day.date).slice(5)}</span>
+                          <span className="max-w-12 truncate text-xs text-gray-500">{String(day.date).slice(5)}</span>
                         </div>;
                       })}
                     </div>
@@ -375,27 +569,138 @@ export default function AdminDashboardPage() {
                   <>
                     {tab === "shops" && (
                       <>
-                      <form onSubmit={(event) => { event.preventDefault(); void createRecord("/api/admin/shops", shopForm, "shops"); setShopForm({ name: "", address: "", image_url: "", owner_name: "", owner_email: "", owner_password: "" }); }} className="mb-6 grid gap-3 rounded-xl bg-gray-50 p-4 sm:grid-cols-2 lg:grid-cols-3">
-                        <input required maxLength={160} value={shopForm.name} onChange={(event) => setShopForm({ ...shopForm, name: event.target.value })} placeholder="Shop name" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
-                        <input maxLength={500} value={shopForm.address} onChange={(event) => setShopForm({ ...shopForm, address: event.target.value })} placeholder="Address" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
-                        <input type="url" maxLength={1000} value={shopForm.image_url} onChange={(event) => setShopForm({ ...shopForm, image_url: event.target.value })} placeholder="Shop image URL" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
-                        <input required maxLength={255} value={shopForm.owner_name} onChange={(event) => setShopForm({ ...shopForm, owner_name: event.target.value })} placeholder="Owner name" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
-                        <input required type="email" maxLength={320} value={shopForm.owner_email} onChange={(event) => setShopForm({ ...shopForm, owner_email: event.target.value })} placeholder="Owner email" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
-                        <input required minLength={12} type="password" value={shopForm.owner_password} onChange={(event) => setShopForm({ ...shopForm, owner_password: event.target.value })} placeholder="Owner password (12+ chars)" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm" />
-                        <button className="rounded-lg bg-[#142B4A] px-4 py-2 text-sm font-semibold text-white sm:col-span-2 lg:col-span-3">Create shop and shopkeeper</button>
-                      </form>
-                      <RecordTable title="Managed shops" columns={["Shop", "Address", "Orders", "Revenue", "Action"]} rows={(records.shops || []).map((item) => {
-                        const shop = item as Record<string, unknown>;
-                        return [String(shop.name), String(shop.address || "—"), String(shop.orders), money(Number(shop.revenue || 0)), <span key="action" className="flex gap-2"><button onClick={() => editShop(shop)} className="rounded-lg bg-blue-50 px-2 py-1 text-xs font-semibold text-blue-700">Edit</button><button onClick={() => void updateRecord("/api/admin/shops", { id: shop.id, name: shop.name, address: shop.address || "", image_url: shop.image_url || "", is_active: !Boolean(shop.is_active), is_open: Boolean(shop.is_open) })} className="rounded-lg bg-gray-100 px-2 py-1 text-xs font-semibold text-gray-700">{shop.is_active ? "Suspend" : "Activate"}</button></span>];
-                      })} />
+                        <div className="mb-5 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                          <div>
+                            <h2 className="text-xl font-bold text-gray-900">Shops & shopkeepers</h2>
+                            <p className="mt-1 text-sm text-gray-500">Each shop and its owner are managed together.</p>
+                          </div>
+                          <button type="button" onClick={() => { setRecordError(""); setShopFormOpen(true); }} className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#142B4A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#203b60]">
+                            <Plus size={16} /> Create Shop
+                          </button>
+                        </div>
+                        <label className="mb-4 flex max-w-xl items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-gray-400">
+                          <Search size={17} />
+                          <input value={shopSearch} onChange={(event) => setShopSearch(event.target.value)} placeholder="Search shop, owner or email" className="w-full bg-transparent text-sm text-gray-800 outline-none placeholder:text-gray-400" />
+                        </label>
+                        <div className="overflow-x-auto rounded-xl border border-gray-100">
+                          <table className="w-full text-left text-sm" style={{ minWidth: 1120 }}>
+                            <thead className="bg-gray-50 text-xs uppercase tracking-wide text-gray-500">
+                              <tr>
+                                {["Shop", "Shopkeeper (Owner)", "Email", "Shop Image URL", "Status", "Total Orders", "Actions"].map((heading) => <th key={heading} className="px-4 py-3 font-semibold">{heading}</th>)}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-100 bg-white">
+                              {visibleShops.map((shop) => {
+                                const active = shop.status === "Active";
+                                const imageUrl = getHttpUrl(shop.image_url);
+                                return (
+                                  <tr key={shop.id} className="align-middle hover:bg-gray-50/70">
+                                    <td className="px-4 py-3.5">
+                                      <span className="font-semibold text-gray-900">{shop.name}</span>
+                                      <span className="mt-1 block max-w-52 truncate text-xs text-gray-500">{shop.address || "Location not provided"}</span>
+                                    </td>
+                                    <td className="px-4 py-3.5 font-medium text-gray-800">{shop.shopkeeper_name || <span className="text-gray-400">Owner account missing</span>}</td>
+                                    <td className="px-4 py-3.5 text-gray-600">{shop.shopkeeper_email || "—"}</td>
+                                    <td className="px-4 py-3.5">
+                                      <div className="flex items-center gap-2.5">
+                                        <ShopThumbnail key={`${shop.id}-${shop.image_url || ""}`} url={shop.image_url} name={shop.name} />
+                                        {imageUrl ? <a href={imageUrl} target="_blank" rel="noreferrer" className="max-w-36 truncate text-xs font-medium text-blue-700 hover:underline">Open image URL</a> : <span className="text-xs text-gray-400">No valid image URL</span>}
+                                      </div>
+                                    </td>
+                                    <td className="px-4 py-3.5">
+                                      <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${shop.status === "Active" ? "bg-green-50 text-green-700" : shop.status === "Suspended" ? "bg-gray-100 text-gray-600" : "bg-orange-50 text-orange-700"}`}>{shop.status}</span>
+                                    </td>
+                                    <td className="px-4 py-3.5 font-semibold text-gray-800">{Number(shop.orders || 0)}</td>
+                                    <td className="px-4 py-3.5">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <button type="button" onClick={() => setViewingShop(shop)} aria-label={`View ${shop.name}`} className="inline-flex items-center gap-1 rounded-lg bg-gray-100 px-2.5 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-200"><Eye size={13} /> View</button>
+                                        <button type="button" onClick={() => { setShopEditForm({ name: shop.name, address: shop.address || "", image_url: shop.image_url || "" }); setEditingShop(shop); }} aria-label={`Edit ${shop.name}`} className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"><Pencil size={13} /> Edit</button>
+                                        {shop.shopkeeper_id ? (
+                                          <button type="button" onClick={() => void updateRecord("/api/admin/shops", { action: "status", id: shop.id, is_active: !active }, "shops")} className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold ${active ? "bg-red-50 text-red-700 hover:bg-red-100" : "bg-green-50 text-green-700 hover:bg-green-100"}`}>{active ? "Suspend" : "Activate"}</button>
+                                        ) : (
+                                          <button type="button" onClick={() => { setRecordError(""); setOwnerForm({ name: "", email: "", password: "" }); setOwnerShop(shop); }} className="rounded-lg bg-orange-50 px-2.5 py-1.5 text-xs font-semibold text-orange-700 hover:bg-orange-100">Assign Owner</button>
+                                        )}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                              {visibleShops.length === 0 && <tr><td colSpan={7} className="px-4 py-12 text-center text-sm text-gray-500">{shopSearchTerm ? "No shops match your search." : "No registered shops yet."}</td></tr>}
+                            </tbody>
+                          </table>
+                        </div>
 
-                      <div className="mt-10 border-t border-gray-100 pt-8">
-                        <RecordTable title="Shopkeeper accounts" columns={["Name", "Email", "Shop", "Status", "Action"]} rows={(records.shopkeepers || []).map((item) => {
-                          const keeper = item as Record<string, unknown>;
-                          const approved = keeper.approval_status === "Approved";
-                          return [String(keeper.name), String(keeper.email), String(keeper.shop_name), String(keeper.approval_status), <button key="action" onClick={() => void updateRecord("/api/admin/shopkeepers", { id: keeper.id, approval_status: approved ? "Suspended" : "Approved", is_active: !approved, reason: approved ? "Suspended by administrator." : "" })} className="rounded-lg bg-gray-100 px-2 py-1 text-xs font-semibold text-gray-700">{approved ? "Suspend" : "Approve"}</button>];
-                        })} />
-                      </div>
+                        {shopFormOpen && (
+                          <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#101b2a]/50 p-4">
+                            <div role="dialog" aria-modal="true" aria-labelledby="create-shop-title" className="my-auto w-full max-w-2xl rounded-2xl bg-white p-5 shadow-2xl sm:p-7">
+                              <div className="mb-5 flex items-start justify-between gap-4">
+                                <div><h3 id="create-shop-title" className="text-xl font-bold text-gray-900">Create Shop</h3><p className="mt-1 text-sm text-gray-500">Create the shop and its owner account together.</p></div>
+                                <button type="button" onClick={() => setShopFormOpen(false)} aria-label="Close create shop form" className="rounded-lg p-2 text-gray-500 hover:bg-gray-100"><X size={18} /></button>
+                              </div>
+                              {recordError && <p className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{recordError}</p>}
+                              <form onSubmit={(event) => { event.preventDefault(); void createShop(); }} className="grid gap-4 sm:grid-cols-2">
+                                <label className="text-sm font-medium text-gray-700">Shop name<input required maxLength={160} value={shopForm.name} onChange={(event) => setShopForm({ ...shopForm, name: event.target.value })} className="mt-1.5 w-full rounded-lg border border-gray-200 px-3 py-2.5 font-normal outline-none focus:border-orange-400" /></label>
+                                <label className="text-sm font-medium text-gray-700">Shop address<input maxLength={500} value={shopForm.address} onChange={(event) => setShopForm({ ...shopForm, address: event.target.value })} className="mt-1.5 w-full rounded-lg border border-gray-200 px-3 py-2.5 font-normal outline-none focus:border-orange-400" /></label>
+                                <label className="text-sm font-medium text-gray-700 sm:col-span-2">Shop Image URL (optional)<input type="text" inputMode="url" maxLength={1000} value={shopForm.image_url} onChange={(event) => setShopForm({ ...shopForm, image_url: event.target.value })} placeholder="https://example.com/shop-image.jpg" className="mt-1.5 w-full rounded-lg border border-gray-200 px-3 py-2.5 font-normal outline-none focus:border-orange-400" /></label>
+                                <div className="border-t border-gray-100 pt-4 sm:col-span-2"><h4 className="font-semibold text-gray-900">Shopkeeper owner</h4><p className="mt-1 text-xs text-gray-500">The owner can sign in with these account details.</p></div>
+                                <label className="text-sm font-medium text-gray-700">Owner name<input required maxLength={255} value={shopForm.owner_name} onChange={(event) => setShopForm({ ...shopForm, owner_name: event.target.value })} className="mt-1.5 w-full rounded-lg border border-gray-200 px-3 py-2.5 font-normal outline-none focus:border-orange-400" /></label>
+                                <label className="text-sm font-medium text-gray-700">Owner email<input required type="email" maxLength={320} value={shopForm.owner_email} onChange={(event) => setShopForm({ ...shopForm, owner_email: event.target.value })} className="mt-1.5 w-full rounded-lg border border-gray-200 px-3 py-2.5 font-normal outline-none focus:border-orange-400" /></label>
+                                <label className="text-sm font-medium text-gray-700 sm:col-span-2">Owner password<input required minLength={12} maxLength={128} type="password" value={shopForm.owner_password} onChange={(event) => setShopForm({ ...shopForm, owner_password: event.target.value })} autoComplete="new-password" className="mt-1.5 w-full rounded-lg border border-gray-200 px-3 py-2.5 font-normal outline-none focus:border-orange-400" /><span className="mt-1 block text-xs font-normal text-gray-500">Use 12–128 characters. The password is securely hashed and never displayed again.</span></label>
+                                <div className="flex justify-end gap-2 pt-2 sm:col-span-2">
+                                  <button type="button" onClick={() => setShopFormOpen(false)} className="rounded-lg border border-gray-200 px-4 py-2.5 text-sm font-semibold text-gray-600">Cancel</button>
+                                  <button type="submit" disabled={shopCreating} className="rounded-lg bg-[#142B4A] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60">{shopCreating ? "Creating..." : "Create Shop & Owner"}</button>
+                                </div>
+                              </form>
+                            </div>
+                          </div>
+                        )}
+
+                        {editingShop && (
+                          <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#101b2a]/50 p-4">
+                            <div role="dialog" aria-modal="true" aria-labelledby="edit-shop-title" className="my-auto w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl sm:p-7">
+                              <div className="mb-5 flex items-start justify-between"><div><h3 id="edit-shop-title" className="text-xl font-bold text-gray-900">Edit Shop</h3><p className="mt-1 text-sm text-gray-500">Update shop information.</p></div><button type="button" onClick={() => setEditingShop(null)} aria-label="Close edit shop form" className="rounded-lg p-2 text-gray-500 hover:bg-gray-100"><X size={18} /></button></div>
+                              {recordError && <p className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{recordError}</p>}
+                              <form onSubmit={(event) => { event.preventDefault(); void saveShopEdit(); }} className="space-y-4">
+                                <label className="block text-sm font-medium text-gray-700">Shop name<input required maxLength={160} value={shopEditForm.name} onChange={(event) => setShopEditForm({ ...shopEditForm, name: event.target.value })} className="mt-1.5 w-full rounded-lg border border-gray-200 px-3 py-2.5 font-normal outline-none focus:border-orange-400" /></label>
+                                <label className="block text-sm font-medium text-gray-700">Shop address<input maxLength={500} value={shopEditForm.address} onChange={(event) => setShopEditForm({ ...shopEditForm, address: event.target.value })} className="mt-1.5 w-full rounded-lg border border-gray-200 px-3 py-2.5 font-normal outline-none focus:border-orange-400" /></label>
+                                <label className="block text-sm font-medium text-gray-700">Shop Image URL<input type="text" inputMode="url" maxLength={1000} value={shopEditForm.image_url} onChange={(event) => setShopEditForm({ ...shopEditForm, image_url: event.target.value })} placeholder="https://example.com/shop-image.jpg" className="mt-1.5 w-full rounded-lg border border-gray-200 px-3 py-2.5 font-normal outline-none focus:border-orange-400" /></label>
+                                <div className="flex justify-end gap-2"><button type="button" onClick={() => setEditingShop(null)} className="rounded-lg border border-gray-200 px-4 py-2.5 text-sm font-semibold text-gray-600">Cancel</button><button type="submit" className="rounded-lg bg-[#142B4A] px-4 py-2.5 text-sm font-semibold text-white">Save Changes</button></div>
+                              </form>
+                            </div>
+                          </div>
+                        )}
+
+                        {viewingShop && (
+                          <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#101b2a]/50 p-4">
+                            <div role="dialog" aria-modal="true" aria-labelledby="view-shop-title" className="my-auto w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl sm:p-7">
+                              <div className="mb-5 flex items-start justify-between"><div><h3 id="view-shop-title" className="text-xl font-bold text-gray-900">{viewingShop.name}</h3><p className="mt-1 text-sm text-gray-500">Shop and owner details</p></div><button type="button" onClick={() => setViewingShop(null)} aria-label="Close shop details" className="rounded-lg p-2 text-gray-500 hover:bg-gray-100"><X size={18} /></button></div>
+                              <div className="flex items-center gap-4 rounded-xl bg-gray-50 p-4"><ShopThumbnail key={`${viewingShop.id}-${viewingShop.image_url || ""}`} url={viewingShop.image_url} name={viewingShop.name} /><div className="min-w-0"><p className="truncate text-sm font-semibold text-gray-900">{viewingShop.name}</p><p className="mt-1 text-sm text-gray-500">{viewingShop.address || "Location not provided"}</p></div></div>
+                              <dl className="mt-5 grid grid-cols-2 gap-4 text-sm">
+                                <div><dt className="text-gray-500">Shopkeeper (Owner)</dt><dd className="mt-1 font-semibold text-gray-900">{viewingShop.shopkeeper_name || "Owner account missing"}</dd></div>
+                                <div><dt className="text-gray-500">Registered email</dt><dd className="mt-1 break-all font-semibold text-gray-900">{viewingShop.shopkeeper_email || "—"}</dd></div>
+                                <div><dt className="text-gray-500">Status</dt><dd className="mt-1 font-semibold text-gray-900">{viewingShop.status}</dd></div>
+                                <div><dt className="text-gray-500">Total orders</dt><dd className="mt-1 font-semibold text-gray-900">{Number(viewingShop.orders || 0)}</dd></div>
+                                <div className="col-span-2"><dt className="text-gray-500">Shop image URL</dt><dd className="mt-1 break-all font-medium text-blue-700">{getHttpUrl(viewingShop.image_url) || "Not provided"}</dd></div>
+                              </dl>
+                              <div className="mt-6 flex justify-end"><button type="button" onClick={() => setViewingShop(null)} className="rounded-lg border border-gray-200 px-4 py-2.5 text-sm font-semibold text-gray-600">Close</button></div>
+                            </div>
+                          </div>
+                        )}
+
+                        {ownerShop && (
+                          <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#101b2a]/50 p-4">
+                            <div role="dialog" aria-modal="true" aria-labelledby="assign-owner-title" className="my-auto w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl sm:p-7">
+                              <div className="mb-5 flex items-start justify-between"><div><h3 id="assign-owner-title" className="text-xl font-bold text-gray-900">Assign Shopkeeper Owner</h3><p className="mt-1 text-sm text-gray-500">Create an owner account for {ownerShop.name}.</p></div><button type="button" onClick={() => setOwnerShop(null)} aria-label="Close owner form" className="rounded-lg p-2 text-gray-500 hover:bg-gray-100"><X size={18} /></button></div>
+                              {recordError && <p className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{recordError}</p>}
+                              <form onSubmit={(event) => { event.preventDefault(); void createOwnerForShop(); }} className="space-y-4">
+                                <label className="block text-sm font-medium text-gray-700">Owner name<input required maxLength={255} value={ownerForm.name} onChange={(event) => setOwnerForm({ ...ownerForm, name: event.target.value })} className="mt-1.5 w-full rounded-lg border border-gray-200 px-3 py-2.5 font-normal outline-none focus:border-orange-400" /></label>
+                                <label className="block text-sm font-medium text-gray-700">Owner email<input required type="email" maxLength={320} value={ownerForm.email} onChange={(event) => setOwnerForm({ ...ownerForm, email: event.target.value })} className="mt-1.5 w-full rounded-lg border border-gray-200 px-3 py-2.5 font-normal outline-none focus:border-orange-400" /></label>
+                                <label className="block text-sm font-medium text-gray-700">Owner password<input required minLength={12} maxLength={128} type="password" autoComplete="new-password" value={ownerForm.password} onChange={(event) => setOwnerForm({ ...ownerForm, password: event.target.value })} className="mt-1.5 w-full rounded-lg border border-gray-200 px-3 py-2.5 font-normal outline-none focus:border-orange-400" /><span className="mt-1 block text-xs font-normal text-gray-500">12–128 characters; securely hashed and never displayed.</span></label>
+                                <div className="flex justify-end gap-2"><button type="button" onClick={() => setOwnerShop(null)} className="rounded-lg border border-gray-200 px-4 py-2.5 text-sm font-semibold text-gray-600">Cancel</button><button type="submit" disabled={ownerCreating} className="rounded-lg bg-[#142B4A] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60">{ownerCreating ? "Assigning..." : "Create Owner Account"}</button></div>
+                              </form>
+                            </div>
+                          </div>
+                        )}
                       </>
                     )}
                     {tab === "users" && (
@@ -418,7 +723,7 @@ export default function AdminDashboardPage() {
                     {tab === "audit" && (
                       <RecordTable title="Administrative audit log" columns={["Action", "Entity", "Admin", "Reason", "Date"]} rows={(records.logs || []).map((item) => {
                         const log = item as Record<string, unknown>;
-                        return [String(log.action), `${log.entity_type} ${log.entity_id || ""}`, String(log.admin_name), String(log.reason || "—"), String(log.created_at)];
+                        return [String(log.action), `${log.entity_type} ${log.entity_id || ""}`, String(log.admin_name), String(log.reason || "—"), formatUtcDateTime(String(log.created_at))];
                       })} />
                     )}
                     {tab === "support" && (
