@@ -4,8 +4,14 @@ let pool: Pool | undefined;
 
 export function getDatabase(): Pool {
   if (!pool) {
-    const { MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE } =
-      process.env;
+    const {
+      MYSQL_HOST,
+      MYSQL_PORT,
+      MYSQL_USER,
+      MYSQL_PASSWORD,
+      MYSQL_DATABASE,
+      MYSQL_SSL,
+    } = process.env;
 
     if (!MYSQL_HOST || !MYSQL_USER || !MYSQL_PASSWORD || !MYSQL_DATABASE) {
       throw new Error(
@@ -18,12 +24,24 @@ export function getDatabase(): Pool {
       throw new Error("MYSQL_PORT must be a valid TCP port.");
     }
 
+    if (MYSQL_SSL && MYSQL_SSL !== "true" && MYSQL_SSL !== "false") {
+      throw new Error("MYSQL_SSL must be set to 'true' or 'false'.");
+    }
+
     pool = mysql.createPool({
       host: MYSQL_HOST,
       port,
       user: MYSQL_USER,
       password: MYSQL_PASSWORD,
       database: MYSQL_DATABASE,
+      ...(MYSQL_SSL === "true"
+        ? {
+            ssl: {
+              minVersion: "TLSv1.2",
+              rejectUnauthorized: true,
+            },
+          }
+        : {}),
       timezone: "Z",
       waitForConnections: true,
       connectionLimit: 10,
